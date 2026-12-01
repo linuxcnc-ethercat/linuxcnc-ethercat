@@ -28,7 +28,7 @@
 /// rejected and the slave never reaches OP, hence rxpdolimit/txpdolimit
 /// = 10 below.
 ///
-/// DC: assignActivate 0x300, SYNC0 at the master period, shifted by half
+/// DC: assignActivate 0x300, SYNC0 at the SyncUnit cycle, shifted by half
 /// the cycle. The vendor manual asks for the PDI advanced by 50% of the
 /// SYNC0 period, and fault E.101 ("ECAT sync error") names a wrong
 /// master SYNC Shift Time as its first cause. Override with <dcConf>.
@@ -73,7 +73,6 @@ typedef struct {
 } lcec_wecon_data_t;
 
 static int lcec_wecon_init(int comp_id, lcec_slave_t *slave) {
-  lcec_master_t *master = slave->master;
   lcec_wecon_data_t *hal_data;
 
   slave->proc_read = lcec_wecon_read;
@@ -89,8 +88,8 @@ static int lcec_wecon_init(int comp_id, lcec_slave_t *slave) {
   if (slave->dc_conf == NULL) {
     lcec_slave_dc_t *dc = LCEC_HAL_ALLOCATE(lcec_slave_dc_t);
     dc->assignActivate = 0x300;
-    dc->sync0Cycle = master->app_time_period;
-    dc->sync0Shift = master->app_time_period / 2;
+    dc->sync0Cycle = slave->sync_unit->cycle_time;
+    dc->sync0Shift = slave->sync_unit->cycle_time / 2;
     slave->dc_conf = dc;
   }
 

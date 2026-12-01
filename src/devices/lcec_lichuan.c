@@ -64,7 +64,6 @@ typedef struct {
 } lcec_lichuan_data_t;
 
 static int lcec_lichuan_init(int comp_id, lcec_slave_t *slave) {
-  lcec_master_t *master = slave->master;
   lcec_lichuan_data_t *hal_data;
   int channel;
 
@@ -81,7 +80,7 @@ static int lcec_lichuan_init(int comp_id, lcec_slave_t *slave) {
   if (slave->dc_conf == NULL) {
     lcec_slave_dc_t *dc = LCEC_HAL_ALLOCATE(lcec_slave_dc_t);
     dc->assignActivate = 0x300;
-    dc->sync0Cycle = master->app_time_period;
+    dc->sync0Cycle = slave->sync_unit->cycle_time;
     slave->dc_conf = dc;
   }
 

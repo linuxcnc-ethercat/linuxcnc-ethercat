@@ -236,12 +236,12 @@ static int lcec_leadshine_stepper_init(int comp_id, lcec_slave_t *slave) {
     lcec_slave_dc_t *dc = LCEC_HAL_ALLOCATE(lcec_slave_dc_t);
     if (options->channels == 2) {
       dc->assignActivate = 0x700;  // 2-channel devices are all 0x700 according to LS's ESI.
-      dc->sync1Cycle = slave->master->app_time_period;
+      dc->sync1Cycle = slave->sync_unit->cycle_time;
     } else {
       dc->assignActivate = 0x300;  // 1-channel devices are all 0x300 according to LS's ESI.
     }
 
-    dc->sync0Cycle = slave->master->app_time_period;
+    dc->sync0Cycle = slave->sync_unit->cycle_time;
 
     slave->dc_conf = dc;
   }
