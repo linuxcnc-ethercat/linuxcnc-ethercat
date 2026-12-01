@@ -34,13 +34,35 @@ Example for A3 series:
 The drives run synchronized to the distributed clock of the EtherCAT bus. The driver sets this up
 with the values from the ESI file of the drives (assignActivate 0x300, SYNC0 once per cycle of the Sync Unit
 of the slave, which is the bus cycle unless the slave is in a slower Sync Unit), so no `<dcConf>` is
-needed. Add one to the slave to use other values, for example a SYNC0 shift:
+needed. The SYNC0 shift is 0 then. Add a `<dcConf>` to the slave to use other values; with
+`refClockSyncCycles="-1"` do so to set a SYNC0 shift (see below):
 
 ```xml
     <slave idx="1" type="DeASDA3" name="A3">
-      <dcConf assignActivate="300" sync0Cycle="*1" sync0Shift="-25000"/>
+      <dcConf assignActivate="300" sync0Cycle="*1" sync0Shift="500000"/>
     </slave>
 ```
+
+`sync0Shift` is in ns and is not scaled with the cycle, so it has to be set to match the cycle time
+when the `<dcConf>` is written out. Set it to half of the cycle time (or three quarters), not to 0.
+SYNC0 is the moment at which the drive takes over the new setpoint. With a shift of 0 it falls
+together with the arrival of the frame, and the drive then uses a setpoint one cycle earlier or later
+depending on the jitter of the servo thread.
+
+Measured on a test bench with two ASDA-B3-E drives in CSP mode, at cycle times of 1 ms, 500 µs,
+250 µs and 125 µs, with `refClockSyncCycles` of -1, 1 and 5, recording every cycle of a 20 s program:
+
+| sync0Shift | Result |
+|---|---|
+| 0 | with -1: one more cycle of delay at every cycle time, sometimes with single cycles used early; with 1 and 5: fine in some runs, thousands of setpoints used a cycle off in others, and once the two drives a full cycle apart |
+| 25 % of the cycle | fine at 1 ms and 500 µs, setpoints used a cycle off at 250 µs and 125 µs with 1 and 5 |
+| 50 % of the cycle | no setpoint used a cycle off in any of the 12 combinations |
+| 75 % of the cycle | no setpoint used a cycle off in any of the 12 combinations |
+
+A setpoint that is used a cycle off is a jump of the speed times the cycle time, which can be heard
+as a tick at speed. With a shift of 50 % or 75 % the delay that the following error of LinuxCNC
+corresponds to (`joint.N.f-error` divided by `joint.N.vel-cmd`) was two cycles plus about 0.05 ms:
+2.05 ms at a 1 ms cycle, 0.3 ms at 125 µs.
 
 Use `refClockSyncCycles="-1"` on the `<master>`, so that the servo thread follows the clock of the
 drives (see [Distributed Clocks](distributed-clocks.md)). Small positive values keep the clocks in
