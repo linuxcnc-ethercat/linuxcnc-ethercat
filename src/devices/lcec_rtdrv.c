@@ -270,7 +270,7 @@ static int lcec_rtdrv_init(int comp_id, lcec_slave_t *slave) {
   if (slave->dc_conf == NULL) {
     lcec_slave_dc_t *dc = LCEC_HAL_ALLOCATE(lcec_slave_dc_t);
     dc->assignActivate = 0x300;  // I'm guessing here, because I don't have an ESI, but all other RT devices use 0x300.
-    dc->sync0Cycle = slave->master->app_time_period;
+    dc->sync0Cycle = slave->sync_unit->cycle_time;
 
     slave->dc_conf = dc;
   }
