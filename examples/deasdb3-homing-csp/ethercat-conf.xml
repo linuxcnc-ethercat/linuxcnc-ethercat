@@ -6,6 +6,12 @@
   drives.  Small positive values work as well; with 1000 the clocks of the
   drives did not stay in sync (lcec.0.dc-sync-converged stayed off).
 
+  sync0Shift  [ns], half of appTimePeriod.  It is not scaled with the cycle,
+              so change it together with appTimePeriod.  With 0 the drives
+              take over a new setpoint at the moment the frame arrives and
+              then use it a cycle early or late now and then, which can be
+              heard.  See documentation/deasda.md.
+
   eGearRatio  OD 6093h.  16777216/500000 gives 500000 PUU per motor revolution
               with the 24 bit encoder.  The driver sets srv-pulses-per-rev to
               500000 to match.
@@ -24,7 +30,7 @@
 <masters>
   <master idx="0" appTimePeriod="1000000" refClockSyncCycles="-1">
     <slave idx="0" type="DeASDB3" name="x">
-      <dcConf assignActivate="300" sync0Cycle="*1" sync0Shift="0"/>
+      <dcConf assignActivate="300" sync0Cycle="*1" sync0Shift="500000"/>
       <modParam name="opmode" value="CSP"/>
       <modParam name="eGearRatio" value="16777216/500000"/>
       <modParam name="enableHM" value="true"/>
@@ -34,7 +40,7 @@
       <modParam name="homeTorqueTime_ms" value="100"/>
     </slave>
     <slave idx="1" type="DeASDB3" name="y">
-      <dcConf assignActivate="300" sync0Cycle="*1" sync0Shift="0"/>
+      <dcConf assignActivate="300" sync0Cycle="*1" sync0Shift="500000"/>
       <modParam name="opmode" value="CSP"/>
       <modParam name="eGearRatio" value="16777216/500000"/>
       <modParam name="enableHM" value="true"/>
