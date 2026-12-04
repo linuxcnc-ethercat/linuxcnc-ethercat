@@ -190,6 +190,32 @@ TESTFUNC(test_cia402_modparam_ratio) {
   TESTINT(ratio.numerator, 16777216);
   TESTINT(ratio.denominator, 5);
 
+  // These used to overflow and come back as a different ratio.
+  ratio = lcec_cia402_decode_ratio_modparam("16.2713", 1 << 30);
+  TESTINT(ratio.numerator, 162713);
+  TESTINT(ratio.denominator, 10000);
+
+  ratio = lcec_cia402_decode_ratio_modparam("76.97120", 1 << 30);
+  TESTINT(ratio.numerator, 48107);
+  TESTINT(ratio.denominator, 625);
+
+  ratio = lcec_cia402_decode_ratio_modparam("167.77216", 1 << 30);
+  TESTINT(ratio.numerator, 524288);
+  TESTINT(ratio.denominator, 3125);
+
+  ratio = lcec_cia402_decode_ratio_modparam("-2.5", 1 << 30);
+  TESTINT(ratio.numerator, -5);
+  TESTINT(ratio.denominator, 2);
+
+  // not a number, or too large for the numerator: 0/1, which the callers can reject
+  ratio = lcec_cia402_decode_ratio_modparam("abc", 1 << 30);
+  TESTINT(ratio.numerator, 0);
+  TESTINT(ratio.denominator, 1);
+
+  ratio = lcec_cia402_decode_ratio_modparam("3000000000", 1 << 30);
+  TESTINT(ratio.numerator, 0);
+  TESTINT(ratio.denominator, 1);
+
   TESTRESULTS;
 }
 

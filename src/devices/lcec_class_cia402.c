@@ -892,37 +892,43 @@ lcec_ratio lcec_cia402_decode_ratio_modparam(const char *value, int max_denomina
 
     return result;
   } else {
-    // Probably a floating point value.  Let's extract it.
-    double fpval = atof(value);
+    // Probably a floating point value.  Approximate it with continued fractions, see
+    // https://ics.uci.edu/~eppstein/numth/frap.c.  The convergents are kept in 64 bit and checked before
+    // they are taken over, so neither the numerator nor the denominator can overflow.
+    char *end;
+    double fpval = strtod(value, &end);
+    double x = fabs(fpval);
+    long long n0 = 0, n1 = 1, d0 = 1, d1 = 0;  // previous and current convergent, n1/d1
 
-    int matrix[2][2];
-    double x = fpval;
-    int error;
+    result.numerator = 0;
+    result.denominator = 1;
 
-    // Derived from https://ics.uci.edu/~eppstein/numth/frap.c
-    matrix[0][0] = matrix[1][1] = 1;
-    matrix[0][1] = matrix[1][0] = 0;
-
-    error = x;
-    while ((matrix[1][0] * error + matrix[1][1]) <= max_denominator) {
-      int temp;
-
-      temp = matrix[0][0] * error + matrix[0][1];
-      matrix[0][1] = matrix[0][0];
-      matrix[0][0] = temp;
-
-      temp = matrix[1][0] * error + matrix[1][1];
-      matrix[1][1] = matrix[1][0];
-      matrix[1][0] = temp;
-      if (x == (double)error) break;  // will divide by 0
-      x = 1 / (x - error);
-      if (x > (double)0x7fffffff) break;  // will overflow
-
-      error = x;
+    if (end == value || !isfinite(fpval) || x > (double)INT_MAX) {
+      rtapi_print_msg(RTAPI_MSG_ERR, LCEC_MSG_PFX "modParam ratio of \"%s\" is not a number that fits into a ratio\n", value);
+      return result;
     }
 
-    result.numerator = matrix[0][0];
-    result.denominator = matrix[1][0];
+    for (;;) {
+      double term = floor(x);
+      long long n2, d2;
+
+      if (term > (double)INT_MAX) break;
+      n2 = (long long)term * n1 + n0;
+      d2 = (long long)term * d1 + d0;
+      // the first convergent is floor(x)/1, which always fits
+      if (d2 > max_denominator || n2 > INT_MAX) break;
+
+      n0 = n1;
+      n1 = n2;
+      d0 = d1;
+      d1 = d2;
+
+      if (x == term) break;  // exact
+      x = 1.0 / (x - term);
+    }
+
+    result.numerator = fpval < 0 ? -(int)n1 : (int)n1;
+    result.denominator = (unsigned int)d1;
 
     return result;
   }
