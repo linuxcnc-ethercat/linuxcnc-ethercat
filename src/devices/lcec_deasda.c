@@ -26,10 +26,10 @@
 #include "lcec_class_dout.h"
 #include "lcec_class_enc.h"
 
-#define FLAG_LOWRES_ENC  1 << 0  // Device uses low res encoder as default
-#define FLAG_HIGHRES_ENC 1 << 1  // Device uses high res encoder as default x3 series
-#define FLAG_DOUT        1 << 2  // Device has digital outputs
-#define FLAG_LIMIT_BITS  1 << 3  // Device reports the positive/negative limit in statusword bits 14 and 15
+#define FLAG_LOWRES_ENC  (1 << 0)  // Device uses low res encoder as default
+#define FLAG_HIGHRES_ENC (1 << 1)  // Device uses high res encoder as default x3 series
+#define FLAG_DOUT        (1 << 2)  // Device has digital outputs
+#define FLAG_LIMIT_BITS  (1 << 3)  // Device reports the positive/negative limit in statusword bits 14 and 15
 
 #define M_OPERATIONMODE 0
 #define M_DIGITALOUT    1
@@ -421,7 +421,7 @@ static int lcec_deasda_init(int comp_id, lcec_slave_t *slave) {
   uint32_t tu;
   int8_t ti;
   drive_operationmodes_t const *driveopmode;
-  static uint16_t operationmode;
+  uint16_t operationmode;
   lcec_syncs_t *syncs;
   uint64_t flags;
   int enable_dout = slave->flags & FLAG_DOUT;
@@ -449,7 +449,7 @@ static int lcec_deasda_init(int comp_id, lcec_slave_t *slave) {
     }
   } else {
     // This would be the case when modparam mode has not been set ==> back to CSV
-    rtapi_print_msg(RTAPI_MSG_DBG, LCEC_MSG_PFX "    - no opmode param for %s \n found. Defaulting to CSV.", slave->name);
+    rtapi_print_msg(RTAPI_MSG_DBG, LCEC_MSG_PFX "    - no opmode param for %s found. Defaulting to CSV.\n", slave->name);
     operationmode = DEASDA_OPMODE_CSV;
   }
 
@@ -531,6 +531,11 @@ static int lcec_deasda_init(int comp_id, lcec_slave_t *slave) {
   hal_data->hm_enabled = enable_hm;
   hal_data->error_code_sdo = ecrt_slave_config_create_sdo_request(slave->config, 0x603f, 0x00, 2);
   hal_data->alarm_code_sdo = ecrt_slave_config_create_sdo_request(slave->config, 0x2001, 0x00, 2);
+  if (hal_data->error_code_sdo == NULL || hal_data->alarm_code_sdo == NULL) {
+    // not fatal, the drive runs without them, but say why the pins stay at 0
+    rtapi_print_msg(RTAPI_MSG_WARN, LCEC_MSG_PFX "slave %s.%s: can't create the SDO requests for the alarm codes, srv-error-code and srv-alarm-code stay 0\n",
+        master->name, slave->name);
+  }
   hal_data->limit_bits = (flags & FLAG_LIMIT_BITS) != 0;
 
   // Zero speed detection level of the drive (0x606F, drive parameter P1.038), for srv-zero-speed.
@@ -1297,7 +1302,7 @@ static void lcec_deasda_write_csp(lcec_slave_t *slave, long period) {
 static const drive_operationmodes_t *drive_opmode(char *drivemode) {
   drive_operationmodes_t const *modes;
 
-  for (modes = drive_operationmodes; modes != NULL; modes++) {
+  for (modes = drive_operationmodes; modes->name != NULL; modes++) {
     if (!strcasecmp(drivemode, modes->name)) return modes;
   }
 
