@@ -145,6 +145,7 @@ typedef struct {
   ec_sdo_request_t *request;
   int bytes;
   int32_t confirmed;  ///< The value that the drive is known to hold.
+  int known;          ///< `confirmed` is valid.  Cleared while the drive is off the bus: it may come back with other values.
   int32_t in_flight;  ///< The value of the write that is under way.
   int pending;        ///< A write is under way.
 } lcec_deasda_sdo_setting_t;
@@ -388,6 +389,7 @@ static int lcec_deasda_sdo_setting_init(
 
   setting->bytes = bytes;
   setting->confirmed = value;
+  setting->known = 1;
   setting->pending = 0;
   return 0;
 }
@@ -1044,8 +1046,12 @@ static void lcec_deasda_read(lcec_slave_t *slave, long period) {
 /// The value only counts as written once the request has succeeded.  A write that fails leaves
 /// `confirmed` as it is, so it is tried again.
 ///
+/// A drive that has been off the bus may have been power cycled, and then it holds its startup values
+/// again.  So nothing counts as confirmed while the slave is not operational, and every setting is
+/// written again once it is back.
+///
 /// @return true if the drive holds `value`.
-static int lcec_deasda_sdo_update(lcec_deasda_sdo_setting_t *setting, int32_t value) {
+static int lcec_deasda_sdo_update(lcec_slave_t *slave, lcec_deasda_sdo_setting_t *setting, int32_t value) {
   uint8_t *data;
 
   if (setting->pending) {
@@ -1054,6 +1060,7 @@ static int lcec_deasda_sdo_update(lcec_deasda_sdo_setting_t *setting, int32_t va
         return 0;
       case EC_REQUEST_SUCCESS:
         setting->confirmed = setting->in_flight;
+        setting->known = 1;
         break;
       default:
         break;
@@ -1061,7 +1068,12 @@ static int lcec_deasda_sdo_update(lcec_deasda_sdo_setting_t *setting, int32_t va
     setting->pending = 0;
   }
 
-  if (value == setting->confirmed) return 1;
+  if (!slave->state.operational) {
+    setting->known = 0;
+    return 0;
+  }
+
+  if (setting->known && value == setting->confirmed) return 1;
 
   setting->in_flight = value;
   setting->pending = 1;
@@ -1145,8 +1157,8 @@ static int lcec_deasda_write_sw_limits(lcec_slave_t *slave, lcec_deasda_data_t *
     hi = INT32_MAX;
   }
 
-  ok = lcec_deasda_sdo_update(&hal_data->sw_limit_min_set, lo);
-  ok &= lcec_deasda_sdo_update(&hal_data->sw_limit_max_set, hi);
+  ok = lcec_deasda_sdo_update(slave, &hal_data->sw_limit_min_set, lo);
+  ok &= lcec_deasda_sdo_update(slave, &hal_data->sw_limit_max_set, hi);
 
   LCEC_PIN_BIT_SET(hal_data->sw_limit_armed, arm && ok);
   return !arm && ok;
@@ -1204,10 +1216,10 @@ static int lcec_deasda_write_control(lcec_slave_t *slave, lcec_deasda_data_t *ha
     // Bring the drive in line with the homing setting pins.  0x6098 is an INTEGER8: a method that doesn't
     // fit is not sent, as the drive would get a different method than the pin shows.  Homing only starts
     // once the drive holds all four values of the pins.
-    settings_ok = method >= INT8_MIN && method <= INT8_MAX && lcec_deasda_sdo_update(&hal_data->home_method_set, method);
-    settings_ok &= lcec_deasda_sdo_update(&hal_data->home_velocity_fast_set, (int32_t)LCEC_PIN_U32_GET(hal_data->home_velocity_fast));
-    settings_ok &= lcec_deasda_sdo_update(&hal_data->home_velocity_slow_set, (int32_t)LCEC_PIN_U32_GET(hal_data->home_velocity_slow));
-    settings_ok &= lcec_deasda_sdo_update(&hal_data->home_accel_set, (int32_t)LCEC_PIN_U32_GET(hal_data->home_accel));
+    settings_ok = method >= INT8_MIN && method <= INT8_MAX && lcec_deasda_sdo_update(slave, &hal_data->home_method_set, method);
+    settings_ok &= lcec_deasda_sdo_update(slave, &hal_data->home_velocity_fast_set, (int32_t)LCEC_PIN_U32_GET(hal_data->home_velocity_fast));
+    settings_ok &= lcec_deasda_sdo_update(slave, &hal_data->home_velocity_slow_set, (int32_t)LCEC_PIN_U32_GET(hal_data->home_velocity_slow));
+    settings_ok &= lcec_deasda_sdo_update(slave, &hal_data->home_accel_set, (int32_t)LCEC_PIN_U32_GET(hal_data->home_accel));
 
     // A fault aborts the homing run.  srv-home is not touched: LinuxCNC takes a falling edge of
     // joint.N.index-enable as "homing is done", so clearing it here would make an axis homed at whatever
