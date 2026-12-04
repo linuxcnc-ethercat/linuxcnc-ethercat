@@ -72,6 +72,16 @@
 #define DEASDA_STATUS_HOMING_ERROR    (1 << 13)  // "Homing error"
 #define DEASDA_CONTROL_HOMING_START   (1 << 4)   // "Homing (rising-edge triggered)"
 
+// Homing groups: how long a drive may wait for the other drives of its group before the run is given up,
+// and the fastest movement that is still taken as a movement (and not as the drive redefining its position
+// at the end of homing) [revolutions per second].
+#define DEASDA_HOME_GROUP_START_TIMEOUT_NS (5000000000LL)
+#define DEASDA_HOME_GROUP_MAX_REV_PER_S    (150.0)
+// How long a homing group reports its fault at least, and how long the settings of its drives have to differ
+// before that counts (they are set one after the other while the HAL file is loaded).
+#define DEASDA_HOME_GROUP_FAULT_HOLD_NS  (100000000LL)
+#define DEASDA_HOME_GROUP_CONFIG_WAIT_NS (1000000000LL)
+
 // If the drive keeps reporting "homing is complete" for this long after the start bit was sent, without ever
 // reporting "not complete" in between, accept the homing run as done.  This covers methods that finish
 // within a single cycle (i.e. method 35, "current position is the origin").
@@ -150,7 +160,7 @@ typedef struct {
   int pending;        ///< A write is under way.
 } lcec_deasda_sdo_setting_t;
 
-typedef struct {
+typedef struct lcec_deasda_data {
   hal_float_t *vel_fb;
   hal_float_t *vel_fb_rpm;
   hal_float_t *vel_fb_rpm_abs;
@@ -191,6 +201,8 @@ typedef struct {
   hal_u32_t *home_velocity_fast;
   hal_u32_t *home_velocity_slow;
   hal_u32_t *home_accel;
+  hal_bit_t *home_group_fault;
+  hal_float_t *home_group_skew;
 
   lcec_param_float_t pos_scale;
   lcec_param_float_t extenc_scale;
@@ -203,6 +215,11 @@ typedef struct {
   lcec_param_float_t sw_limit_max;
   lcec_param_float_t sw_limit_offset;
   lcec_param_float_t sw_limit_margin;
+
+  // homing group (only exported with enableHM), see lcec_deasda_home_group()
+  lcec_param_s32_t home_group;
+  lcec_param_float_t home_group_max_skew;
+  lcec_param_float_t home_timeout;
 
   hal_float_t *torque;
   hal_bit_t *neg_lim_switch;
@@ -251,6 +268,27 @@ typedef struct {
   int home_seen_unhomed;  // drive reported "not complete" since the start bit was set
   int home_aborted;       // a fault ended the homing run; srv-home has to go off before the next one
   long long home_done_time;
+
+  // homing group
+  lcec_slave_t *slave;
+  struct lcec_deasda_data *hm_next;  // next drive with homing enabled, of any master and group
+  int home_ready;                    // everything is in place to set the homing start bit
+  int home_ready_snap;               // ...as it was at the end of the last cycle, the same for every drive of the group
+  int home_group_done;               // homing is complete, while other drives of the group are still at it
+  int home_tracking;                 // a group run is under way: the movement since its start is added up
+  int home_group_fault_latched;      // the group gave up the run; reported as srv-fault until the drive is switched off
+  long long home_group_fault_time;
+  int home_group_aborted;            // the run has been given up; nothing more is checked until srv-home is off for all
+  int home_group_config_fault;       // the drives of the group are not set up alike; reported as srv-fault
+  int home_group_config_reported;
+  long long home_group_config_time;
+  int home_torque_level;             // P1.087 and P1.088 as the drive holds them, -1 if it has none
+  int home_torque_time;
+  int home_skew_warned;
+  uint32_t home_track_raw;
+  long long home_travel;             // movement since the start of the run [PUU]
+  long long home_wait_time;
+  long long home_run_time;
 
   lcec_deasda_sdo_setting_t home_method_set;
   lcec_deasda_sdo_setting_t home_velocity_fast_set;
@@ -334,6 +372,8 @@ static const lcec_pindesc_t slave_pins_hm[] = {
     {HAL_U32, HAL_IN, offsetof(lcec_deasda_data_t, home_velocity_fast), "%s.%s.%s.srv-home-velocity-fast"},
     {HAL_U32, HAL_IN, offsetof(lcec_deasda_data_t, home_velocity_slow), "%s.%s.%s.srv-home-velocity-slow"},
     {HAL_U32, HAL_IN, offsetof(lcec_deasda_data_t, home_accel), "%s.%s.%s.srv-home-accel"},
+    {HAL_BIT, HAL_OUT, offsetof(lcec_deasda_data_t, home_group_fault), "%s.%s.%s.srv-home-group-fault"},
+    {HAL_FLOAT, HAL_OUT, offsetof(lcec_deasda_data_t, home_group_skew), "%s.%s.%s.srv-home-group-skew"},
     {HAL_TYPE_UNSPECIFIED, HAL_DIR_UNSPECIFIED, -1, NULL},
 };
 
@@ -368,8 +408,14 @@ static const lcec_paramdesc_t slave_params_hm[] = {
     {HAL_FLOAT, HAL_RW, offsetof(lcec_deasda_data_t, sw_limit_max), "%s.%s.%s.srv-sw-limit-max"},
     {HAL_FLOAT, HAL_RW, offsetof(lcec_deasda_data_t, sw_limit_offset), "%s.%s.%s.srv-sw-limit-offset"},
     {HAL_FLOAT, HAL_RW, offsetof(lcec_deasda_data_t, sw_limit_margin), "%s.%s.%s.srv-sw-limit-margin"},
+    {HAL_S32, HAL_RW, offsetof(lcec_deasda_data_t, home_group), "%s.%s.%s.srv-home-group"},
+    {HAL_FLOAT, HAL_RW, offsetof(lcec_deasda_data_t, home_group_max_skew), "%s.%s.%s.srv-home-group-max-skew"},
+    {HAL_FLOAT, HAL_RW, offsetof(lcec_deasda_data_t, home_timeout), "%s.%s.%s.srv-home-group-timeout"},
     {HAL_TYPE_UNSPECIFIED},
 };
+
+// All drives with homing enabled.  Homing groups are looked up in here, see lcec_deasda_home_group().
+static lcec_deasda_data_t *lcec_deasda_hm_drives = NULL;
 
 static void lcec_deasda_check_scales(lcec_deasda_data_t *hal_data);
 
@@ -531,6 +577,7 @@ static int lcec_deasda_init(int comp_id, lcec_slave_t *slave) {
   hal_data = LCEC_HAL_ALLOCATE(lcec_deasda_data_t);
   slave->hal_data = hal_data;
   hal_data->hm_enabled = enable_hm;
+  hal_data->slave = slave;
   hal_data->error_code_sdo = ecrt_slave_config_create_sdo_request(slave->config, 0x603f, 0x00, 2);
   hal_data->alarm_code_sdo = ecrt_slave_config_create_sdo_request(slave->config, 0x2001, 0x00, 2);
   if (hal_data->error_code_sdo == NULL || hal_data->alarm_code_sdo == NULL) {
@@ -638,6 +685,14 @@ static int lcec_deasda_init(int comp_id, lcec_slave_t *slave) {
     }
     if (lcec_write_sdo16_modparam(slave, 0x2158, 0x00, pval->u32, "homeTorqueTime_ms") != 0) return -1;
   }
+  // what the drive holds now, for the comparison within a homing group; the A2 has no hard stop homing
+  hal_data->home_torque_level = -1;
+  hal_data->home_torque_time = -1;
+  if (enable_hm && (flags & FLAG_LIMIT_BITS)) {
+    uint16_t level, time;
+    if (lcec_read_sdo16(slave, 0x2157, 0x00, &level) == 0) hal_data->home_torque_level = level;
+    if (lcec_read_sdo16(slave, 0x2158, 0x00, &time) == 0) hal_data->home_torque_time = time;
+  }
 
   // set interpolation time period: the time between two setpoints, which is the cycle of the Sync Unit
   tu = slave->sync_unit->cycle_time;
@@ -726,6 +781,9 @@ static int lcec_deasda_init(int comp_id, lcec_slave_t *slave) {
     }
 
     LCEC_PIN_S32_SET(hal_data->opmode_display, operationmode);
+
+    hal_data->hm_next = lcec_deasda_hm_drives;
+    lcec_deasda_hm_drives = hal_data;
 
     // Software limits (0x607D).  The drive keeps them until it is power cycled, and they are only valid for
     // the position system of the last homing run, so start out with the full range.
@@ -854,6 +912,7 @@ static void lcec_deasda_read_homing(lcec_deasda_data_t *hal_data, uint8_t *pd, u
 
   // done, release the request
   hal_data->referenced = 1;
+  hal_data->home_group_done = 1;  // only looked at in a homing group
   LCEC_PIN_BIT_SET(hal_data->home, 0);
   hal_data->home_seen_unhomed = 0;
   hal_data->home_done_time = 0;
@@ -938,6 +997,9 @@ static void lcec_deasda_read(lcec_slave_t *slave, long period) {
     // the alarm codes can't be read now, and the last ones say nothing about a drive that is gone
     lcec_deasda_clear_alarm(hal_data);
     if (hal_data->hm_enabled) {
+      hal_data->home_ready = 0;
+      hal_data->home_ready_snap = 0;
+      LCEC_PIN_BIT_SET(hal_data->home_group_fault, hal_data->home_group_fault_latched || hal_data->home_group_config_fault);
       LCEC_PIN_BIT_SET(hal_data->homing, 0);
       LCEC_PIN_BIT_SET(hal_data->homing_error, 0);
       // the drive may have been power cycled, so it has to be homed again: srv-homed would keep its last
@@ -996,6 +1058,14 @@ static void lcec_deasda_read(lcec_slave_t *slave, long period) {
     LCEC_PIN_BIT_SET(hal_data->fault, hal_data->internal_fault);
   }
 
+  if (hal_data->hm_enabled) {
+    // A homing group that gave up its run stops the machine like a fault of the drive does.
+    if (hal_data->home_group_fault_latched || hal_data->home_group_config_fault) LCEC_PIN_BIT_SET(hal_data->fault, 1);
+    LCEC_PIN_BIT_SET(hal_data->home_group_fault, hal_data->home_group_fault_latched || hal_data->home_group_config_fault);
+    // every drive of a group has to decide on the same state, whatever the order of the slaves
+    hal_data->home_ready_snap = hal_data->home_ready;
+  }
+
   // read current speed
   speed_raw = EC_READ_S32(&pd[hal_data->currvel_pdo_os]);
   // Statusword bit 12 is only "zero speed" in profile velocity mode; in CSP and CSV it is "mode is in
@@ -1010,12 +1080,26 @@ static void lcec_deasda_read(lcec_slave_t *slave, long period) {
   pos_cnt = EC_READ_U32(&pd[hal_data->currpos_pdo_os]);
   class_enc_update(&hal_data->enc, LCEC_PARAM_U32_GET(hal_data->pprev), LCEC_PARAM_FLOAT_GET(hal_data->pos_scale), pos_cnt, 0, 0);
 
+  // Movement since the start of a homing group run.  The position itself is of no use for that: the drive
+  // redefines it when homing is complete.  That shows as a step that no movement can make, and is left out.
+  if (hal_data->home_tracking) {
+    int32_t step = (int32_t)(pos_cnt - hal_data->home_track_raw);
+    double max_step = (double)LCEC_PARAM_U32_GET(hal_data->pprev) * (double)period * 1e-9 * DEASDA_HOME_GROUP_MAX_REV_PER_S;
+    if (fabs((double)step) <= max_step) hal_data->home_travel += step;
+  }
+  hal_data->home_track_raw = pos_cnt;
+
   // Position feedback for LinuxCNC.  The drive moves on its own while it is homing, and LinuxCNC can't
   // follow that, so report the commanded position until homing is done.  `srv-home` is cleared in this
   // same cycle (above) when the drive is done, so LinuxCNC gets the new position of the drive together
   // with the falling edge of `srv-home`.
+  //
+  // That only holds while the drive is switched on.  A homing run that is given up leaves `srv-home` set
+  // with the machine off: LinuxCNC takes it back when the machine is switched on again.  Until then it
+  // gets the real position, which it follows while the machine is off, so there is no jump (and no
+  // following error) when `srv-home` goes off.
   if (hal_data->pos_fb != NULL) {
-    if (LCEC_PIN_BIT_GET(hal_data->home)) {
+    if (LCEC_PIN_BIT_GET(hal_data->home) && LCEC_PIN_BIT_GET(hal_data->switch_on)) {
       LCEC_PIN_FLOAT_SET(hal_data->pos_fb, LCEC_PIN_FLOAT_GET(hal_data->pos_cmd != NULL ? hal_data->pos_cmd : hal_data->cmd_value));
     } else {
       // the position of the encoder class: same scaling, and extended to 64 bit, so it stays continuous
@@ -1169,12 +1253,230 @@ static int lcec_deasda_write_sw_limits(lcec_slave_t *slave, lcec_deasda_data_t *
   return !arm && ok;
 }
 
+/// @brief Movement of a drive since the start of the homing group run, in joint units.
+static double lcec_deasda_home_travel(lcec_deasda_data_t *hal_data) {
+  uint32_t pprev = LCEC_PARAM_U32_GET(hal_data->pprev);
+
+  if (pprev == 0) return 0.0;
+  return (double)hal_data->home_travel / (double)pprev * LCEC_PARAM_FLOAT_GET(hal_data->pos_scale);
+}
+
+/// @brief Give up the run of a homing group: no drive of the group homes on, and all of them report a fault.
+static void lcec_deasda_home_group_abort(lcec_slave_t *slave, int group) {
+  lcec_deasda_data_t *m;
+
+  for (m = lcec_deasda_hm_drives; m != NULL; m = m->hm_next) {
+    if (m->slave->master != slave->master || LCEC_PARAM_S32_GET(m->home_group) != group) continue;
+    m->home_group_fault_latched = 1;
+    m->home_group_fault_time = 0;
+    m->home_group_aborted = 1;
+    // like a fault of the drive: the run is over, and srv-home has to go off before the next one
+    if (LCEC_PIN_BIT_GET(m->home)) m->home_aborted = 1;
+  }
+}
+
+/// @brief Compare the setup of two drives of a homing group.
+///
+/// The two sides of a gantry have to be alike: the same drive, resolution and scale, and the same homing
+/// speeds, acceleration and hard stop settings.  The homing method and the home offset may differ (a motor
+/// that is mounted the other way round homes in the other direction, and the offsets square the gantry),
+/// and so may the sign of the scale.
+///
+/// @return NULL if they are alike, else the name of the setting that differs, with its values in `a` and `b`.
+static const char *lcec_deasda_home_group_compare(lcec_deasda_data_t *x, lcec_deasda_data_t *y, double *a, double *b) {
+#define DEASDA_GROUP_CMP(name, va, vb) \
+  do {                                 \
+    *a = (double)(va);                 \
+    *b = (double)(vb);                 \
+    if (*a != *b) return name;         \
+  } while (0)
+
+  DEASDA_GROUP_CMP("the type of the drive (product code)", x->slave->pid, y->slave->pid);
+  DEASDA_GROUP_CMP("srv-pulses-per-rev", LCEC_PARAM_U32_GET(x->pprev), LCEC_PARAM_U32_GET(y->pprev));
+  DEASDA_GROUP_CMP("pos-scale (apart from its sign)", fabs(LCEC_PARAM_FLOAT_GET(x->pos_scale)), fabs(LCEC_PARAM_FLOAT_GET(y->pos_scale)));
+  DEASDA_GROUP_CMP("srv-home-velocity-fast", LCEC_PIN_U32_GET(x->home_velocity_fast), LCEC_PIN_U32_GET(y->home_velocity_fast));
+  DEASDA_GROUP_CMP("srv-home-velocity-slow", LCEC_PIN_U32_GET(x->home_velocity_slow), LCEC_PIN_U32_GET(y->home_velocity_slow));
+  DEASDA_GROUP_CMP("srv-home-accel", LCEC_PIN_U32_GET(x->home_accel), LCEC_PIN_U32_GET(y->home_accel));
+  DEASDA_GROUP_CMP("the hard stop torque level (homeTorqueLevel_pct, P1.087)", x->home_torque_level, y->home_torque_level);
+  DEASDA_GROUP_CMP("the hard stop torque time (homeTorqueTime_ms, P1.088)", x->home_torque_time, y->home_torque_time);
+  DEASDA_GROUP_CMP("srv-home-group-max-skew", LCEC_PARAM_FLOAT_GET(x->home_group_max_skew), LCEC_PARAM_FLOAT_GET(y->home_group_max_skew));
+  DEASDA_GROUP_CMP("srv-home-group-timeout", LCEC_PARAM_FLOAT_GET(x->home_timeout), LCEC_PARAM_FLOAT_GET(y->home_timeout));
+#undef DEASDA_GROUP_CMP
+  return NULL;
+}
+
+/// @brief Homing groups: drives that move one axis together (a gantry) and so have to home together.
+///
+/// Drives of the same master with the same negative `srv-home-group` form a group.  The value is meant to
+/// be `[JOINT_n]HOME_SEQUENCE` of the joint, where a negative value has the same meaning for LinuxCNC.
+/// Each drive still homes on its own, the group only makes sure that they do so side by side:
+///
+/// - the homing start bit is set for all drives in the same cycle, once all of them are ready;
+/// - a drive that faults, drops off the bus or reports a homing error ends the run for all of them;
+/// - so does a difference of more than `srv-home-group-max-skew` in the way that the drives have moved
+///   since the start, a run that takes longer than `srv-home-group-timeout`, and a drive that waits
+///   for the others for more than 5 s.
+///
+/// A run that is given up is reported as `srv-fault` (and `srv-home-group-fault`) by every drive of the
+/// group, until the drive is switched off (`srv-switch-on`).  The same pins report drives of a group that are
+/// not set up alike, see lcec_deasda_home_group_compare(); such a group does not home, and with `srv-fault`
+/// set the machine can't be switched on.
+///
+/// @return true if this drive may set its homing start bit.
+static int lcec_deasda_home_group(lcec_slave_t *slave, lcec_deasda_data_t *hal_data, int home, long period) {
+  int group = LCEC_PARAM_S32_GET(hal_data->home_group);
+  double max_skew = LCEC_PARAM_FLOAT_GET(hal_data->home_group_max_skew);
+  double timeout = LCEC_PARAM_FLOAT_GET(hal_data->home_timeout);
+  lcec_deasda_data_t *m;
+  const char *waiting_for = NULL, *failed = NULL, *failed_why = NULL;
+  const char *differs = NULL;
+  lcec_deasda_data_t *differs_from = NULL;
+  int members = 0, requested = 0, tracking = 0, go = 1;
+  double travel, travel_min = 0.0, travel_max = 0.0, differs_a = 0.0, differs_b = 0.0;
+
+  // The fault has done its job once the drive is switched off.  LinuxCNC only takes srv-home back when the
+  // machine is switched on again, and with the fault still set it could not be.
+  if (hal_data->home_group_fault_latched) {
+    hal_data->home_group_fault_time += period;
+    if (!LCEC_PIN_BIT_GET(hal_data->switch_on) && hal_data->home_group_fault_time >= DEASDA_HOME_GROUP_FAULT_HOLD_NS) {
+      hal_data->home_group_fault_latched = 0;
+    }
+  }
+
+  if (group >= 0) {
+    // not in a group: homing starts as soon as the drive is ready
+    hal_data->home_tracking = 0;
+    hal_data->home_group_done = 0;
+    hal_data->home_group_aborted = 0;
+    hal_data->home_group_config_fault = 0;
+    hal_data->home_group_config_reported = 0;
+    hal_data->home_group_config_time = 0;
+    hal_data->home_wait_time = 0;
+    hal_data->home_run_time = 0;
+    return !hal_data->home_group_fault_latched;
+  }
+
+  for (m = lcec_deasda_hm_drives; m != NULL; m = m->hm_next) {
+    if (m->slave->master != slave->master || LCEC_PARAM_S32_GET(m->home_group) != group) continue;
+    members++;
+
+    if (m != hal_data && differs == NULL) {
+      differs = lcec_deasda_home_group_compare(hal_data, m, &differs_a, &differs_b);
+      differs_from = m;
+    }
+    if (LCEC_PIN_BIT_GET(m->home)) requested++;
+
+    if (!m->home_group_done && !m->home_ready_snap) {
+      go = 0;
+      if (waiting_for == NULL) waiting_for = m->slave->name;
+    }
+
+    if (m->home_tracking) {
+      travel = lcec_deasda_home_travel(m);
+      if (tracking == 0 || travel < travel_min) travel_min = travel;
+      if (tracking == 0 || travel > travel_max) travel_max = travel;
+      tracking++;
+    }
+
+    if (failed == NULL) {
+      if (!m->slave->state.operational) {
+        failed = m->slave->name;
+        failed_why = "is not operational";
+      } else if (m->internal_fault) {
+        failed = m->slave->name;
+        failed_why = "reports a fault";
+      } else if (LCEC_PIN_BIT_GET(m->homing_error)) {
+        failed = m->slave->name;
+        failed_why = "reports a homing error";
+      }
+    }
+  }
+
+  // The drives of a group have to be set up alike.  This is checked all the time, so it shows before anybody
+  // asks for homing: the machine can't be switched on with srv-fault set.
+  if (differs != NULL) {
+    if (hal_data->home_group_config_time < DEASDA_HOME_GROUP_CONFIG_WAIT_NS) {
+      hal_data->home_group_config_time += period;
+    } else {
+      hal_data->home_group_config_fault = 1;
+      // both drives notice it, one of them says so
+      if (!hal_data->home_group_config_reported && hal_data < differs_from) {
+        rtapi_print_msg(RTAPI_MSG_ERR,
+            LCEC_MSG_PFX "homing group %d of master %s: slaves %s and %s are not set up alike, %s is %g and %g; the drives of a "
+                         "group need the same settings, so the group does not home and reports a fault\n",
+            group, slave->master->name, slave->name, differs_from->slave->name, differs, differs_a, differs_b);
+      }
+      hal_data->home_group_config_reported = 1;
+    }
+  } else {
+    hal_data->home_group_config_fault = 0;
+    hal_data->home_group_config_reported = 0;
+    hal_data->home_group_config_time = 0;
+  }
+
+  if (requested == 0) {
+    // the run is over, or there is none
+    hal_data->home_tracking = 0;
+    hal_data->home_group_done = 0;
+    hal_data->home_group_aborted = 0;
+    hal_data->home_wait_time = 0;
+    hal_data->home_run_time = 0;
+    hal_data->home_skew_warned = 0;
+    return 0;
+  }
+
+  if (tracking > 0) LCEC_PIN_FLOAT_SET(hal_data->home_group_skew, travel_max - travel_min);
+
+  // a run that has been given up stays that way, whatever the drives do next
+  if (hal_data->home_group_aborted || hal_data->home_group_config_fault) return 0;
+
+  if (home && !hal_data->home_tracking) {
+    hal_data->home_wait_time += period;
+  } else {
+    hal_data->home_wait_time = 0;
+  }
+  if (hal_data->home_tracking) hal_data->home_run_time += period;
+
+  if (members < 2) {
+    rtapi_print_msg(RTAPI_MSG_ERR,
+        LCEC_MSG_PFX "slave %s.%s: homing group %d has no other drive, not homing; set srv-home-group of the other drive(s) "
+                     "of the axis to the same value, or to 0 for a drive that homes on its own\n",
+        slave->master->name, slave->name, group);
+  } else if (failed != NULL) {
+    rtapi_print_msg(RTAPI_MSG_ERR, LCEC_MSG_PFX "homing group %d of master %s stopped: slave %s %s\n", group, slave->master->name, failed,
+        failed_why);
+  } else if (tracking >= 2 && max_skew > 0.0 && travel_max - travel_min > max_skew) {
+    rtapi_print_msg(RTAPI_MSG_ERR,
+        LCEC_MSG_PFX "homing group %d of master %s stopped: the drives are %f apart, srv-home-group-max-skew of %s is %f\n", group,
+        slave->master->name, travel_max - travel_min, slave->name, max_skew);
+  } else if (hal_data->home_wait_time > DEASDA_HOME_GROUP_START_TIMEOUT_NS) {
+    rtapi_print_msg(RTAPI_MSG_ERR,
+        LCEC_MSG_PFX "homing group %d of master %s stopped: slave %s is not ready to home (is it switched on, and is srv-home "
+                     "set for it together with the others?)\n",
+        group, slave->master->name, waiting_for != NULL ? waiting_for : slave->name);
+  } else if (timeout > 0.0 && (double)hal_data->home_run_time * 1e-9 > timeout) {
+    rtapi_print_msg(RTAPI_MSG_ERR, LCEC_MSG_PFX "homing group %d of master %s stopped: slave %s is not done after %f s\n", group,
+        slave->master->name, slave->name, timeout);
+  } else {
+    if (go && max_skew <= 0.0 && !hal_data->home_skew_warned) {
+      hal_data->home_skew_warned = 1;
+      rtapi_print_msg(RTAPI_MSG_WARN,
+          LCEC_MSG_PFX "slave %s.%s: srv-home-group-max-skew is 0, the drives of homing group %d are not checked against each other\n",
+          slave->master->name, slave->name, group);
+    }
+    return go;
+  }
+
+  lcec_deasda_home_group_abort(slave, group);
+  return 0;
+}
+
 /// @brief Write everything that is common to CSV and CSP: digital outputs, controlword and (with homing
 /// enabled) the mode of operation.
 ///
 /// @return true if the drive is not (yet) following cyclic setpoints, because it is homing or still
 /// switching modes.
-static int lcec_deasda_write_control(lcec_slave_t *slave, lcec_deasda_data_t *hal_data, uint8_t *pd) {
+static int lcec_deasda_write_control(lcec_slave_t *slave, lcec_deasda_data_t *hal_data, uint8_t *pd, long period) {
   uint16_t control;
   int switch_on_edge;
   int hold = 0;
@@ -1217,6 +1519,7 @@ static int lcec_deasda_write_control(lcec_slave_t *slave, lcec_deasda_data_t *ha
     int32_t method = LCEC_PIN_S32_GET(hal_data->home_method);
     int settings_ok;
     int limits_cleared;
+    int group_go;
 
     // Bring the drive in line with the homing setting pins.  0x6098 is an INTEGER8: a method that doesn't
     // fit is not sent, as the drive would get a different method than the pin shows.  Homing only starts
@@ -1236,6 +1539,9 @@ static int lcec_deasda_write_control(lcec_slave_t *slave, lcec_deasda_data_t *ha
       hal_data->home_aborted = 1;
     }
 
+    // In a homing group the drives start together, and a drive that can't go on ends the run for all.
+    group_go = lcec_deasda_home_group(slave, hal_data, home, period);
+
     // Homing defines a new position system, and it may have to move beyond the limits (i.e. onto a hard
     // stop), so the software limits are taken out before homing starts and put back when it is done.
     if (home) hal_data->referenced = 0;
@@ -1244,12 +1550,21 @@ static int lcec_deasda_write_control(lcec_slave_t *slave, lcec_deasda_data_t *ha
     // Request homing mode first, and only set the (rising-edge triggered) start bit once the drive reports
     // homing mode with the servo on; an edge that arrives together with the mode change could get lost.
     hal_data->home_start_sent = 0;
+    hal_data->home_ready = 0;
     if (home && !hal_data->home_aborted) {
       opmode = DEASDA_OPMODE_HM;
       if (settings_ok && limits_cleared && hal_data->opmode_current == DEASDA_OPMODE_HM && LCEC_PIN_BIT_GET(hal_data->oper_enabled) &&
           (control & (1 << 3))) {
-        control |= DEASDA_CONTROL_HOMING_START;
-        hal_data->home_start_sent = 1;
+        hal_data->home_ready = 1;
+        if (group_go) {
+          control |= DEASDA_CONTROL_HOMING_START;
+          hal_data->home_start_sent = 1;
+          if (LCEC_PARAM_S32_GET(hal_data->home_group) < 0 && !hal_data->home_tracking) {
+            hal_data->home_tracking = 1;
+            hal_data->home_travel = 0;
+            hal_data->home_run_time = 0;
+          }
+        }
       }
     } else {
       hal_data->home_seen_unhomed = 0;
@@ -1271,7 +1586,7 @@ static void lcec_deasda_write_csv(lcec_slave_t *slave, long period) {
   int hold;
 
   // write control word, mode of operation and everything else that is not specific to CSV
-  hold = lcec_deasda_write_control(slave, hal_data, pd);
+  hold = lcec_deasda_write_control(slave, hal_data, pd, period);
 
   // calculate rpm command
   LCEC_PIN_FLOAT_SET(hal_data->vel_rpm, LCEC_PIN_FLOAT_GET(hal_data->cmd_value) * hal_data->pos_scale_rcpt * DEASDA_RPM_MUL);
@@ -1293,7 +1608,7 @@ static void lcec_deasda_write_csp(lcec_slave_t *slave, long period) {
   int hold;
 
   // write control word, mode of operation and everything else that is not specific to CSP
-  hold = lcec_deasda_write_control(slave, hal_data, pd);
+  hold = lcec_deasda_write_control(slave, hal_data, pd, period);
 
   // ASDA Drives expect target Position in PUU (Pulse per User Unit)
   // See https://www.deltaww.com/en-US/FAQ/228
