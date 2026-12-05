@@ -216,6 +216,16 @@ TESTFUNC(test_cia402_modparam_ratio) {
   TESTINT(ratio.numerator, 0);
   TESTINT(ratio.denominator, 1);
 
+  // a number followed by something else is a mistake, not the number
+  ratio = lcec_cia402_decode_ratio_modparam("5.2oops", 1 << 30);
+  TESTINT(ratio.numerator, 0);
+  TESTINT(ratio.denominator, 1);
+
+  // whitespace after the number is fine
+  ratio = lcec_cia402_decode_ratio_modparam("5.2 ", 1 << 30);
+  TESTINT(ratio.numerator, 26);
+  TESTINT(ratio.denominator, 5);
+
   TESTRESULTS;
 }
 

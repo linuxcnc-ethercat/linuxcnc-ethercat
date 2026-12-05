@@ -21,6 +21,8 @@
 
 #include "lcec_class_cia402.h"
 
+#include <ctype.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -896,14 +898,23 @@ lcec_ratio lcec_cia402_decode_ratio_modparam(const char *value, int max_denomina
     // https://ics.uci.edu/~eppstein/numth/frap.c.  The convergents are kept in 64 bit and checked before
     // they are taken over, so neither the numerator nor the denominator can overflow.
     char *end;
-    double fpval = strtod(value, &end);
-    double x = fabs(fpval);
+    double fpval;
+    double x;
+    int malformed;
     long long n0 = 0, n1 = 1, d0 = 1, d1 = 0;  // previous and current convergent, n1/d1
 
     result.numerator = 0;
     result.denominator = 1;
 
-    if (end == value || !isfinite(fpval) || x > (double)INT_MAX) {
+    // the whole string has to be a number: "5.2oops" is a mistake, not 5.2
+    errno = 0;
+    fpval = strtod(value, &end);
+    malformed = end == value || errno == ERANGE;
+    while (!malformed && isspace((unsigned char)*end)) end++;
+    malformed = malformed || *end != '\0';
+    x = fabs(fpval);
+
+    if (malformed || !isfinite(fpval) || x > (double)INT_MAX) {
       rtapi_print_msg(RTAPI_MSG_ERR, LCEC_MSG_PFX "modParam ratio of \"%s\" is not a number that fits into a ratio\n", value);
       return result;
     }
