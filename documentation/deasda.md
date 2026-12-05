@@ -389,6 +389,11 @@ In a group
   for another one for more than 5 s (for example because `srv-home` was only set for one of them);
 - a group with a single drive does not home, as that is most likely a wrong value.
 
+The group only knows about a drive that is asked to home. A drive of the group whose `srv-home` is
+not connected stays in its normal mode and follows the position command of LinuxCNC, which moves at
+`HOME_LATCH_VEL` while LinuxCNC waits. The other drives do not start, and the run ends after the
+5 s, but until then that one side moves: one more reason to keep `HOME_LATCH_VEL` small.
+
 A run that ends this way is reported by every drive of the group: `srv-home-group-fault` and
 `srv-fault` are set until the drive is switched off (`srv-switch-on`). With `srv-fault` connected to
 `joint.N.amp-fault-in`, as described above, LinuxCNC then aborts homing and switches the machine
