@@ -158,6 +158,7 @@ typedef struct {
   int known;          ///< `confirmed` is valid.  Cleared while the drive is off the bus: it may come back with other values.
   int32_t in_flight;  ///< The value of the write that is under way.
   int pending;        ///< A write is under way.
+  int stale;          ///< The drive was off the bus while the write was under way: its result says nothing.
 } lcec_deasda_sdo_setting_t;
 
 typedef struct lcec_deasda_data {
@@ -437,6 +438,7 @@ static int lcec_deasda_sdo_setting_init(
   setting->confirmed = value;
   setting->known = 1;
   setting->pending = 0;
+  setting->stale = 0;
   return 0;
 }
 
@@ -1130,37 +1132,55 @@ static void lcec_deasda_read(lcec_slave_t *slave, long period) {
   LCEC_PIN_BIT_SET(hal_data->di_7, (status_di >> 22) & 0x01);
 }
 
-/// @brief Write a non-mapped setting to the drive through an SDO request if its pin has changed.
-///
-/// The value only counts as written once the request has succeeded.  A write that fails leaves
-/// `confirmed` as it is, so it is tried again.
+/// @brief Keep track of a non-mapped setting: take over the result of a write and forget what is not certain.
 ///
 /// A drive that has been off the bus may have been power cycled, and then it holds its startup values
-/// again.  So nothing counts as confirmed while the slave is not operational, and every setting is
-/// written again once it is back.
+/// again.  So nothing counts as confirmed while the slave is not operational.  A write that was under way
+/// during that time is not trusted either, whatever its result: it may have reached the drive before the
+/// power cycle.
 ///
-/// @return true if the drive holds `value`.
-static int lcec_deasda_sdo_update(lcec_slave_t *slave, lcec_deasda_sdo_setting_t *setting, int32_t value) {
-  uint8_t *data;
+/// This has to run in every cycle, also when there is no valid value to write.
+///
+/// @return true if a new write can be started: no write is under way and the slave is operational.
+static int lcec_deasda_sdo_poll(lcec_slave_t *slave, lcec_deasda_sdo_setting_t *setting) {
+  int operational = slave->state.operational;
+
+  if (!operational) {
+    setting->known = 0;
+    if (setting->pending) setting->stale = 1;
+  }
 
   if (setting->pending) {
     switch (ecrt_sdo_request_state(setting->request)) {
       case EC_REQUEST_BUSY:
         return 0;
       case EC_REQUEST_SUCCESS:
-        setting->confirmed = setting->in_flight;
-        setting->known = 1;
+        if (!setting->stale) {
+          setting->confirmed = setting->in_flight;
+          setting->known = 1;
+        }
         break;
       default:
         break;
     }
     setting->pending = 0;
+    setting->stale = 0;
   }
 
-  if (!slave->state.operational) {
-    setting->known = 0;
-    return 0;
-  }
+  return operational;
+}
+
+/// @brief Write a non-mapped setting to the drive through an SDO request if its pin has changed.
+///
+/// The value only counts as written once the request has succeeded.  A write that fails leaves
+/// `confirmed` as it is, so it is tried again.  Every setting is written again after the drive has been
+/// off the bus, see lcec_deasda_sdo_poll().
+///
+/// @return true if the drive holds `value`.
+static int lcec_deasda_sdo_update(lcec_slave_t *slave, lcec_deasda_sdo_setting_t *setting, int32_t value) {
+  uint8_t *data;
+
+  if (!lcec_deasda_sdo_poll(slave, setting)) return 0;
 
   if (setting->known && value == setting->confirmed) return 1;
 
@@ -1524,7 +1544,13 @@ static int lcec_deasda_write_control(lcec_slave_t *slave, lcec_deasda_data_t *ha
     // Bring the drive in line with the homing setting pins.  0x6098 is an INTEGER8: a method that doesn't
     // fit is not sent, as the drive would get a different method than the pin shows.  Homing only starts
     // once the drive holds all four values of the pins.
-    settings_ok = method >= INT8_MIN && method <= INT8_MAX && lcec_deasda_sdo_update(slave, &hal_data->home_method_set, method);
+    if (method >= INT8_MIN && method <= INT8_MAX) {
+      settings_ok = lcec_deasda_sdo_update(slave, &hal_data->home_method_set, method);
+    } else {
+      // nothing to write, but the setting still has to notice a drive that goes off the bus
+      lcec_deasda_sdo_poll(slave, &hal_data->home_method_set);
+      settings_ok = 0;
+    }
     settings_ok &= lcec_deasda_sdo_update(slave, &hal_data->home_velocity_fast_set, (int32_t)LCEC_PIN_U32_GET(hal_data->home_velocity_fast));
     settings_ok &= lcec_deasda_sdo_update(slave, &hal_data->home_velocity_slow_set, (int32_t)LCEC_PIN_U32_GET(hal_data->home_velocity_slow));
     settings_ok &= lcec_deasda_sdo_update(slave, &hal_data->home_accel_set, (int32_t)LCEC_PIN_U32_GET(hal_data->home_accel));
