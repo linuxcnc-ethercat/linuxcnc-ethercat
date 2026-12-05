@@ -338,7 +338,9 @@ float RW lcec.0.A3.srv-home-group-max-skew | How far the drives of the group may
 float RW lcec.0.A3.srv-home-group-timeout  | How long a homing run of the group may take [s]. 0 = no limit (default 0)
 ```
 
-Drives of the same master with the same negative `srv-home-group` form a group. A negative
+Drives of the same master with the same negative `srv-home-group` form a group. They also have to
+be in the same Sync Unit (they are, unless the XML file sets up more than one): only then are they
+exchanged in the same cycle. A negative
 `HOME_SEQUENCE` has the same meaning for LinuxCNC (joints with the same negative value are
 synchronized), so set the parameter from the INI file and there is only one place that says which
 joints belong together:
@@ -351,6 +353,9 @@ HOME_SEQUENCE = -2
 ```
 
 ```
+# "Y1" and "Y2" are the names of the two slaves in the XML file (name="Y1", name="Y2").
+# Here slave Y1 drives joint 1 and slave Y2 drives joint 2: each drive gets HOME_SEQUENCE of the
+# joint that its srv-pos-cmd, srv-pos-fb and srv-home are connected to.
 setp lcec.0.Y1.srv-home-group          [JOINT_1]HOME_SEQUENCE
 setp lcec.0.Y2.srv-home-group          [JOINT_2]HOME_SEQUENCE
 setp lcec.0.Y1.srv-home-group-max-skew 2
@@ -364,13 +369,18 @@ not in a group and homes without any of the checks below.
 
 In a group
 
-- the drives get the homing start bit in the same cycle, once all of them are ready (switched on,
-  in homing mode, homing settings written). None starts while another one is not ready;
-- a drive that reports a fault or a homing error, or that drops off the bus, ends the run for all
-  drives of the group within a cycle;
+- the drives get the homing start bit in the same cycle, once all of them are asked to home
+  (`srv-home`) and are ready (switched on, in homing mode, homing settings written). None starts
+  while another one is not ready, and should one have started without the others all the same, the
+  run ends in the next cycle;
+- a drive that reports a fault or a homing error, that drops off the bus, or that stops homing
+  before it is done (`srv-home` taken back, servo off, a homing setting changed) ends the run for
+  all drives of the group within a cycle;
 - the driver adds up how far each drive has moved since the start. If the drives get further apart
   than `srv-home-group-max-skew`, the run ends for all of them. `srv-home-group-skew` shows the
-  difference. This also catches a side that stands still or runs at another speed. The drives
+  difference. This also catches a side that stands still or runs at another speed. Only the
+  movement during homing counts: every drive starts at 0, so a gantry that is already out of square
+  when homing starts is not noticed, and the value is no check of the alignment. The drives
   normally reach their switch or stop at different times, by as much as the gantry is out of
   square, so the value has to be larger than that; it is also the most that homing can twist the
   gantry. With 0 the drives are not checked against each other, and the driver says so at the start
@@ -393,8 +403,9 @@ when homing starts:
 - the hard stop torque level and time of the drive (`homeTorqueLevel_pct`, `homeTorqueTime_ms`);
 - `srv-home-group-max-skew` and `srv-home-group-timeout`.
 
-If one of them differs for more than a second, the drives of the group set `srv-home-group-fault`
-and `srv-fault` and do not home, and the log says which setting of which drives it is. With
+While one of them differs the drives do not start homing, and a run that is under way ends as
+described above. If it differs for more than a second, the drives of the group set
+`srv-home-group-fault` and `srv-fault`, and the log says which setting of which drives it is. With
 `srv-fault` set the machine can't be switched on, so a wrong setup shows right after the start of
 LinuxCNC. The fault goes away when the settings match.
 
