@@ -66,4 +66,11 @@ int initXmlInst(LCEC_CONF_XML_INST_T *inst, const LCEC_CONF_XML_HANLDER_T *state
 
 int parseHex(const char *s, int slen, uint8_t *buf);
 
+/// Encode a typed SDO value as a little-endian byte sequence.
+///
+/// data must have room for at least 8 bytes.  On success, length receives the
+/// encoded size.  Returns 0 on success, -EINVAL for invalid syntax or an
+/// unknown type, and -ERANGE when the value does not fit the selected type.
+int lcecSdoDataEncode(const char *type, const char *value, uint8_t *data, size_t *length);
+
 #endif
