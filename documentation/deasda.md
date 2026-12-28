@@ -256,7 +256,15 @@ Units and values, see the description of the objects in the EtherCAT chapter of 
    and switches back to CSP/CSV.
 
 `srv-homed` stays on after that, until the next homing run starts or the drive drops off the bus
-(it may have been power cycled and lost its position then).
+(it may have been power cycled and lost its position then). When the drive is back on the bus, the
+driver writes the values of the homing setting pins to it again.
+
+That only clears `srv-homed`. LinuxCNC keeps its own homed state (`joint.N.homed`, the homed mark in
+the GUI), and the driver can't clear it: after a power cycle of the drive the joint still shows as
+homed, at a position that the drive no longer has. Home the joint again after the drive has been
+without power. To let LinuxCNC drop its homed state by itself, set `VOLATILE_HOME = 1` in the
+`[JOINT_n]` section of the INI file: the joint is then unhomed every time the machine is switched
+off, which also happens when a drive loses power (through `joint.N.amp-fault-in`).
 
 The driver only clears `srv-home` when homing is complete. If the drive reports a fault during
 homing, the run is aborted and `srv-home` stays on; the driver does not start another run until
