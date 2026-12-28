@@ -22,6 +22,7 @@
 #include "lcec_conf.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <expat.h>
 #include <signal.h>
 #include <stdio.h>
@@ -69,6 +70,7 @@ static void parseSlaveAttrs(LCEC_CONF_XML_INST_T *inst, int next, const char **a
 static void parseDcConfAttrs(LCEC_CONF_XML_INST_T *inst, int next, const char **attr);
 static void parseWatchdogAttrs(LCEC_CONF_XML_INST_T *inst, int next, const char **attr);
 static void parseSdoConfigAttrs(LCEC_CONF_XML_INST_T *inst, int next, const char **attr);
+static void parseSdoDataAttrs(LCEC_CONF_XML_INST_T *inst, int next, const char **attr);
 static void parseIdnConfigAttrs(LCEC_CONF_XML_INST_T *inst, int next, const char **attr);
 static void parseDataRawAttrs(LCEC_CONF_XML_INST_T *inst, int next, const char **attr);
 static void parseInitCmdsAttrs(LCEC_CONF_XML_INST_T *inst, int next, const char **attr);
@@ -89,6 +91,7 @@ static const LCEC_CONF_XML_HANLDER_T xml_states[] = {
     {"dcConf",       lcecConfTypeSlave,       lcecConfTypeDcConf,       parseDcConfAttrs,       NULL},
     {"watchdog",     lcecConfTypeSlave,       lcecConfTypeWatchdog,     parseWatchdogAttrs,     NULL},
     {"sdoConfig",    lcecConfTypeSlave,       lcecConfTypeSdoConfig,    parseSdoConfigAttrs,    NULL},
+    {"sdoData",      lcecConfTypeSdoConfig,   lcecConfTypeSdoData,      parseSdoDataAttrs,      NULL},
     {"sdoDataRaw",   lcecConfTypeSdoConfig,   lcecConfTypeSdoDataRaw,   parseDataRawAttrs,      NULL},
     {"idnConfig",    lcecConfTypeSlave,       lcecConfTypeIdnConfig,    parseIdnConfigAttrs,    NULL},
     {"idnDataRaw",   lcecConfTypeIdnConfig,   lcecConfTypeIdnDataRaw,   parseDataRawAttrs,      NULL},
@@ -825,6 +828,61 @@ static void parseIdnConfigAttrs(LCEC_CONF_XML_INST_T *inst, int next, const char
 
   state->currIdnConf = p;
   state->currSlave->idnConfigLength += sizeof(LCEC_CONF_IDNCONF_T);
+}
+
+static void parseSdoDataAttrs(LCEC_CONF_XML_INST_T *inst, int next, const char **attr) {
+  LCEC_CONF_XML_STATE_T *state = (LCEC_CONF_XML_STATE_T *)inst;
+  const char *type = NULL;
+  const char *value = NULL;
+  uint8_t data[8];
+  size_t length;
+  uint8_t *p;
+  int ret;
+
+  while (*attr) {
+    const char *name = *(attr++);
+    const char *val = *(attr++);
+
+    if (strcmp(name, "type") == 0) {
+      type = val;
+      continue;
+    }
+    if (strcmp(name, "value") == 0) {
+      value = val;
+      continue;
+    }
+
+    fprintf(stderr, "%s: ERROR: Invalid sdoData attribute %s\n", modname, name);
+    XML_StopParser(inst->parser, 0);
+    return;
+  }
+
+  if (type == NULL || value == NULL) {
+    fprintf(stderr, "%s: ERROR: sdoData requires type and value attributes\n", modname);
+    XML_StopParser(inst->parser, 0);
+    return;
+  }
+
+  ret = lcecSdoDataEncode(type, value, data, &length);
+  if (ret == -ERANGE) {
+    fprintf(stderr, "%s: ERROR: sdoData value '%s' is out of range for type '%s'\n", modname, value, type);
+    XML_StopParser(inst->parser, 0);
+    return;
+  }
+  if (ret < 0) {
+    fprintf(stderr, "%s: ERROR: Invalid sdoData value '%s' for type '%s'\n", modname, value, type);
+    XML_StopParser(inst->parser, 0);
+    return;
+  }
+
+  p = (uint8_t *)addOutputBuffer(&state->outputBuf, length);
+  if (p == NULL) {
+    XML_StopParser(inst->parser, 0);
+    return;
+  }
+  memcpy(p, data, length);
+  state->currSdoConf->length += length;
+  state->currSlave->sdoConfigLength += length;
 }
 
 static void parseDataRawAttrs(LCEC_CONF_XML_INST_T *inst, int next, const char **attr) {

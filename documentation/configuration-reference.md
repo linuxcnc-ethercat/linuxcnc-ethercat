@@ -304,7 +304,52 @@ Attributes:
 - `offset="<offset>"`: same as above.
 - `halPin="<name>"`: same as above.
 
-## Other tags, not yet documented. 
+### `<sdoConfig>`
+
+`<sdoConfig>` writes a Service Data Object (SDO) while configuring a slave.
+This is frequently used for device-specific parameters, such as homing speeds
+or current limits. The `idx` and `subIdx` attributes are hexadecimal object
+indexes from the hardware documentation.
+
+The object value can be written as raw bytes with `<sdoDataRaw>`:
+
+```xml
+<sdoConfig idx="6099" subIdx="01">
+  <sdoDataRaw data="80 38 01 00"/>
+</sdoConfig>
+```
+
+Alternatively, `<sdoData>` accepts a typed, human-readable value:
+
+```xml
+<sdoConfig idx="6099" subIdx="01">
+  <sdoData type="u32" value="80000"/>
+</sdoConfig>
+```
+
+Both examples write the same four bytes. `<sdoData>` converts numeric values
+to the little-endian representation required by CANopen over EtherCAT.
+
+The available types are `bool`, `u8`, `u16`, `u32`, `u64`, `s8`, `s16`,
+`s32`, and `s64`. The type must match the size and signedness expected by the
+drive object. Unsigned and signed integer values may be decimal, hexadecimal
+with a `0x` prefix, or binary with a `0b` prefix. Signed types accept a
+leading minus sign. Values outside the selected type's range are rejected.
+
+A `bool` occupies one byte and accepts `true`, `false`, `1`, or `0`. For
+bitfields, use an unsigned integer of the required size and a binary value:
+
+```xml
+<sdoData type="u16" value="0b0000000000000101"/>
+```
+
+An SDO write supplies the complete object value; it does not modify only the
+selected bits.
+
+`<sdoDataRaw>` remains available for TwinCAT exports, complete-access writes,
+strings, and other data that is not a single numeric value.
+
+## Other tags, not yet documented.
 
 In addition to the above tags, there are a handful of others available
 that will be useful in specific situations:
@@ -312,11 +357,6 @@ that will be useful in specific situations:
 - `<dcConf>`: controls Distributed Clocks on EtherCAT.
 - `<watchdog>`: controls EtherCAT watchdog timers, used to detect
   hangs and stop operation.
-- `<sdoConfig>`: sets specific configuration settings ("Service Data
-  Objects") on a slave.  This is frequently used to set
-  device-specific configuration parameters, like the current limit for
-  a stepper driver.  See hardware documentation.
-- `<sdoDataRaw>`: contains the actual data written to SDO configs.
 - `<idnConfig>`: sets the IDN config for a device.
 - `<idnDataRaw>`: additional IDN configuration?
 - `<initCmds>`: passes in a filename with additional init commands,

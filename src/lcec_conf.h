@@ -57,6 +57,7 @@ typedef enum {
   lcecConfTypeModParam,
   lcecConfTypeSubModule,          ///< A `<subModule>` of a modular slave (bus coupler)
   lcecConfTypeSubModuleModParam,  /// Submodule Implementation
+  lcecConfTypeSdoData,            ///< XML-only typed SDO data
 } LCEC_CONF_TYPE_T;
 
 typedef enum {

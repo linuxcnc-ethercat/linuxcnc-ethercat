@@ -136,6 +136,6 @@ lcec_configgen: lcec_configgen.o $(lcec-common-objs) liblcecdevices.a
 	$(CC) -o $@ lcec_configgen.o $(lcec-common-objs) -L$(LIBDIR) -llinuxcnchal -lexpat -Wl,--whole-archive liblcecdevices.a -Wl,--no-whole-archive -lethercat -lm -ldl $(FUSE3_LIBS) $(EXTRA_LDFLAGS)
 
 # Rule for compiling tests/*.bin files.  We're naming test excutables *.bin so we can use wildcards in .gitignore and `make clean` to match them.
-tests/%.bin: tests/%.o $(lcec-common-objs) liblcecdevices.a
-	$(CC) -o $@ $(subst .bin,.o,$@) $(lcec-common-objs) -L$(LIBDIR) -llinuxcnchal -lexpat -Wl,--whole-archive liblcecdevices.a -Wl,--no-whole-archive -lethercat -lm -ldl -lpthread $(FUSE3_LIBS) $(EXTRA_LDFLAGS)
+tests/%.bin: tests/%.o $(lcec-common-objs) lcec_conf_util.o liblcecdevices.a
+	$(CC) -o $@ $(subst .bin,.o,$@) $(lcec-common-objs) lcec_conf_util.o -L$(LIBDIR) -llinuxcnchal -lexpat -Wl,--whole-archive liblcecdevices.a -Wl,--no-whole-archive -lethercat -lm -ldl -lpthread $(FUSE3_LIBS) $(EXTRA_LDFLAGS)
 
