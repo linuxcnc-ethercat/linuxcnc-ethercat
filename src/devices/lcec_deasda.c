@@ -1305,8 +1305,12 @@ static int lcec_deasda_home_ready_now(const lcec_deasda_data_t *m) {
   if (!lcec_deasda_sdo_holds(&m->home_velocity_fast_set, (int32_t)LCEC_PIN_U32_GET(m->home_velocity_fast))) return 0;
   if (!lcec_deasda_sdo_holds(&m->home_velocity_slow_set, (int32_t)LCEC_PIN_U32_GET(m->home_velocity_slow))) return 0;
   if (!lcec_deasda_sdo_holds(&m->home_accel_set, (int32_t)LCEC_PIN_U32_GET(m->home_accel))) return 0;
-  // the software limits are out of the way
-  if (!lcec_deasda_sdo_holds(&m->sw_limit_min_set, INT32_MIN) || !lcec_deasda_sdo_holds(&m->sw_limit_max_set, INT32_MAX)) return 0;
+  // the software limits are out of the way; a drive without them (0x607D could not be set up) has none to clear,
+  // and its settings were never initialized, see lcec_deasda_write_sw_limits()
+  if (m->sw_limits_available &&
+      (!lcec_deasda_sdo_holds(&m->sw_limit_min_set, INT32_MIN) || !lcec_deasda_sdo_holds(&m->sw_limit_max_set, INT32_MAX))) {
+    return 0;
+  }
   return 1;
 }
 

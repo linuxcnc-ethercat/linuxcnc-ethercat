@@ -353,15 +353,16 @@ HOME_SEQUENCE = -2
 ```
 
 ```
-# "Y1" and "Y2" are the names of the two slaves in the XML file (name="Y1", name="Y2").
-# Here slave Y1 drives joint 1 and slave Y2 drives joint 2: each drive gets HOME_SEQUENCE of the
-# joint that its srv-pos-cmd, srv-pos-fb and srv-home are connected to.
-setp lcec.0.Y1.srv-home-group          [JOINT_1]HOME_SEQUENCE
-setp lcec.0.Y2.srv-home-group          [JOINT_2]HOME_SEQUENCE
-setp lcec.0.Y1.srv-home-group-max-skew 2
-setp lcec.0.Y2.srv-home-group-max-skew 2
-setp lcec.0.Y1.srv-home-group-timeout  60
-setp lcec.0.Y2.srv-home-group-timeout  60
+# "J1" and "J2" are the names of the two slaves in the XML file (name="J1", name="J2"), here
+# named after the joints that they drive: each drive gets HOME_SEQUENCE of the joint that its
+# srv-pos-cmd, srv-pos-fb and srv-home are connected to.  (On a machine they could be the two
+# sides of the Y axis.)
+setp lcec.0.J1.srv-home-group          [JOINT_1]HOME_SEQUENCE
+setp lcec.0.J2.srv-home-group          [JOINT_2]HOME_SEQUENCE
+setp lcec.0.J1.srv-home-group-max-skew 2
+setp lcec.0.J2.srv-home-group-max-skew 2
+setp lcec.0.J1.srv-home-group-timeout  60
+setp lcec.0.J2.srv-home-group-timeout  60
 ```
 
 The order of homing still comes from `HOME_SEQUENCE` alone. A drive whose `setp` line is missing is
