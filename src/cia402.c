@@ -147,7 +147,8 @@ typedef struct {
   bool home_ready;      // could set the start bit when it was written last
   bool home_aborted;    // the group gave the run up; stays until `home` goes off
   int64_t home_travel;  // counts moved since the start of the run of the group
-  int32_t home_step;    // movement of the last cycle, not yet in home_travel
+  int32_t home_step;      // movement of the last cycle, not yet in home_travel
+  int32_t home_step_old;  // movement of the cycle before
 } cia402_inst_t;
 
 // All instances.  Homing groups are looked up in here.
@@ -423,6 +424,17 @@ static double check_scale(double scale, double *scale_old, double *scale_rcpt) {
   return scale;
 }
 
+/// @brief The middle one of three values.
+static int32_t median3(int32_t a, int32_t b, int32_t c) {
+  if (a > b) {
+    int32_t t = a;
+    a = b;
+    b = t;
+  }
+  if (b > c) b = c;
+  return a > b ? a : b;
+}
+
 static void read_all(cia402_inst_t *inst, long period) {
   hal_u32_t statusword = LCEC_PIN_U32_GET(inst->statusword);
   hal_s32_t opmode_display = LCEC_PIN_S32_GET(inst->opmode_display);
@@ -444,12 +456,16 @@ static void read_all(cia402_inst_t *inst, long period) {
     inst->pos_acc += (int32_t)((uint32_t)drv_pos - (uint32_t)inst->pos_last);
   }
   // Movement since the start of a homing group run.  The position itself is of no use for that: the drive
-  // redefines it when homing is complete.  So only cycles in which the drive reports homing in progress
-  // count, and each one only a cycle later: a drive may redefine the position a cycle before it says so.
+  // redefines it, some when homing is complete, others (Delta ASDA-B3) on the way, when they have found the
+  // reference and still have to move back to it.  That shows as one step that no movement can make.  So each
+  // step only counts a cycle later, as the median of itself and its two neighbours, which leaves a single
+  // step that stands out behind; and only cycles in which the drive reports homing in progress count at all.
   if (inst->home_group_member.tracking) {
     bool in_progress = (opmode_display == OPMODE_HOMING) && !((statusword >> 10) & 1) && !((statusword >> 12) & 1);
-    if (in_progress) inst->home_travel += inst->home_step;
-    inst->home_step = in_progress ? (int32_t)((uint32_t)drv_pos - (uint32_t)inst->pos_last) : 0;
+    int32_t step = in_progress ? (int32_t)((uint32_t)drv_pos - (uint32_t)inst->pos_last) : 0;
+    inst->home_travel += median3(inst->home_step_old, inst->home_step, step);
+    inst->home_step_old = inst->home_step;
+    inst->home_step = step;
   }
   inst->pos_last = drv_pos;
   LCEC_PIN_FLOAT_SET(inst->pos_fb, ((double)inst->pos_acc) * inst->pos_scale_rcpt);
@@ -695,6 +711,7 @@ static void write_all(cia402_inst_t *inst, long period) {
         if (lcec_home_group_started(&inst->home_group_member)) {
           inst->home_travel = 0;
           inst->home_step = 0;
+          inst->home_step_old = 0;
         }
       }
     }

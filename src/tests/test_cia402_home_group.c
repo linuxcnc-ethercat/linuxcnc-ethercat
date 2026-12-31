@@ -36,6 +36,7 @@ typedef struct {
   int fault;        // the drive reports a fault
   int homing_error; // the drive reports a homing error instead of completing
   int jump;         // position that the drive redefines its position to when homing is complete
+  int jump_early;   // the drive redefines its position this many counts before it is there (0: when it is there)
 
   int pos;
   int remaining;
@@ -187,12 +188,14 @@ static void sim_cycle(rig_t *r, int i) {
       s->pos += s->speed;
       s->moved += s->speed;
       s->remaining -= s->speed;
+      // like a Delta ASDA-B3: the position is redefined when the reference is found, with some way left to go
+      if (s->jump_early > 0 && s->remaining <= s->jump_early && s->remaining + s->speed > s->jump_early) s->pos = s->jump - s->remaining;
       if (s->homing_error && s->remaining <= s->distance / 2) {
         s->active = 0;
         s->errored = 1;
       } else if (s->remaining <= 0 && s->speed > 0) {
         s->active = 0;
-        s->pos = s->jump;
+        if (s->jump_early == 0) s->pos = s->jump;
         s->redefined = 1;
       }
     }
@@ -285,8 +288,12 @@ TESTFUNC(test_cia402_group_starts_together) {
   rig_t r;
   int late;
 
-  for (late = 0; late < 2; late++) {
+  for (late = 0; late < 4; late++) {
+    int early = late >= 2;
+    late &= 1;
     rig_init(&r, 2, -2);
+    // one of the drives redefines its position on the way, the other one at the end
+    r.sim[0].jump_early = early ? 700 : 0;
     // the positions that the drives redefine theirs to are far from where they are: no skew may come of it
     r.sim[0].jump = 0;
     r.sim[1].jump = -123456;
@@ -314,7 +321,9 @@ TESTFUNC(test_cia402_group_starts_together) {
     TESTINT(*r.inst[0]->drv_fault + *r.inst[1]->drv_fault, 0);
     TESTINT(*r.inst[0]->opmode, OPMODE_CYCLIC_POSITION);
     TESTINT(*r.inst[1]->opmode, OPMODE_CYCLIC_POSITION);
-    TESTINT((int)(*r.inst[0]->home_group_skew * 1000.0), 0);
+    // the step in which a position is redefined is left out, so the drives may end a few steps apart
+    TESTINT(*r.inst[0]->home_group_skew < 0.05, 1);
+    late += early ? 2 : 0;
   }
 
   TESTRESULTS;
