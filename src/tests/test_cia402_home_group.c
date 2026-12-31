@@ -334,16 +334,34 @@ TESTFUNC(test_cia402_group_needs_all_requests) {
   TESTSETUP;
   rig_t r;
 
-  rig_init(&r, 2, -1);
+  rig_init(&r, 3, -1);
+  r.inst[2]->home_group = 0;
   cycles(&r, 10);
   *r.inst[0]->home = 1;
   cycles(&r, 1000);
   TESTINT(started(&r), 0);
   TESTINT(faults(&r), 0);
+  // The one that is not asked is held in homing mode as well, without the start bit: in its normal mode it
+  // would follow pos-cmd while the other one waits.  A drive that is not in the group is left alone.
+  TESTINT(*r.inst[0]->opmode, OPMODE_HOMING);
+  TESTINT(*r.inst[1]->opmode, OPMODE_HOMING);
+  TESTINT(*r.inst[1]->controlword, 0xf);
+  TESTINT(*r.inst[2]->opmode, OPMODE_CYCLIC_POSITION);
   // not for longer than 5 s
   cycles(&r, 4100);
   TESTINT(started(&r), 0);
-  TESTINT(faults(&r), 2);
+  TESTINT(*r.inst[0]->drv_fault + *r.inst[1]->drv_fault, 2);
+  TESTINT(*r.inst[2]->drv_fault, 0);
+  TESTINT(*r.inst[1]->opmode, OPMODE_HOMING);
+  // LinuxCNC switches off and takes the request back: back to normal
+  *r.inst[0]->enable = *r.inst[1]->enable = 0;
+  *r.inst[0]->home = 0;
+  cycles(&r, 200);
+  *r.inst[0]->enable = *r.inst[1]->enable = 1;
+  cycles(&r, 20);
+  TESTINT(*r.inst[0]->opmode, OPMODE_CYCLIC_POSITION);
+  TESTINT(*r.inst[1]->opmode, OPMODE_CYCLIC_POSITION);
+  TESTINT(*r.inst[0]->drv_fault + *r.inst[1]->drv_fault, 0);
 
   TESTRESULTS;
 }

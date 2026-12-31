@@ -1506,6 +1506,10 @@ static int lcec_deasda_write_control(lcec_slave_t *slave, lcec_deasda_data_t *ha
       }
     } else {
       hal_data->home_seen_unhomed = 0;
+      // Another drive of the homing group is asked to home: this one has to stand still as well, also if
+      // the request has not reached it.  It would follow its command otherwise, while the others wait for
+      // it.  In homing mode without the start bit the drive holds its position.
+      if (!home && hal_data->home_group_member.hold) opmode = DEASDA_OPMODE_HM;
     }
     EC_WRITE_S8(&pd[hal_data->opmode_pdo_os], opmode);
 

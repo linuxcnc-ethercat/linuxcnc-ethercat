@@ -614,7 +614,7 @@ static const lcec_home_group_ops_t cia402_home_group_ops = {
 static void write_all(cia402_inst_t *inst, long period) {
   bool enable = LCEC_PIN_BIT_GET(inst->enable);
   bool home = LCEC_PIN_BIT_GET(inst->home);
-  bool enable_edge, group_go;
+  bool enable_edge, group_go, group_hold;
   hal_u32_t controlword = 0; // idle: disable voltage, see file header
 
   if (!home) {
@@ -681,9 +681,12 @@ static void write_all(cia402_inst_t *inst, long period) {
   // Without a group this is always true.
   group_go = lcec_home_group_write(cia402_instances, &inst->home_group_member, period);
   LCEC_PIN_FLOAT_SET(inst->home_group_skew, inst->home_group_member.skew);
+  // Another drive of the group is asked to home: this one has to stand still as well, also if the request
+  // has not reached it.  It would follow pos-cmd otherwise, while the others wait for it.
+  group_hold = inst->home_group_member.hold;
 
   // OP Mode
-  if (LCEC_PIN_BIT_GET(inst->stat_voltage_enabled) && !home) {
+  if (LCEC_PIN_BIT_GET(inst->stat_voltage_enabled) && !home && !group_hold) {
     if (inst->pos_mode) {
       LCEC_PIN_S32_SET(inst->opmode, OPMODE_CYCLIC_POSITION);
     } else {
@@ -715,5 +718,8 @@ static void write_all(cia402_inst_t *inst, long period) {
         }
       }
     }
+  } else if (group_hold) {
+    // homing mode without the start bit: the drive holds its position
+    LCEC_PIN_S32_SET(inst->opmode, OPMODE_HOMING);
   }
 }

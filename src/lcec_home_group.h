@@ -24,6 +24,8 @@
 ///
 /// - the homing start bit is set for all drives in the same cycle, once all of them are asked to home and
 ///   are ready in that cycle;
+/// - from the moment that one drive is asked to home, the others are to hold still as well (`hold`): a drive
+///   that the request has not reached would go on following its position command, while the others wait;
 /// - a drive that fails, that stops homing before it is done or that has not started with the others ends
 ///   the run for all of them;
 /// - so does a difference of more than `max_skew` in the way that the drives have moved since the start, a
@@ -102,6 +104,10 @@ struct lcec_home_group_member {
 
   // Answers.
   double skew;  ///< Difference of `travel` in the group, as of the last cycle of a run.
+  /// A drive of the group is asked to home, and this one is not done: after lcec_home_group_write() the
+  /// driver has to keep the drive in homing mode, whether or not it is asked to home itself, so that it
+  /// stands still instead of following a position command.  Without the start bit it does not home.
+  int hold;
 
   // State, not to be touched by the driver.
   lcec_home_group_member_t *next;

@@ -111,6 +111,7 @@ int lcec_home_group_write(lcec_home_group_member_t *list, lcec_home_group_member
     self->config_time = 0;
     self->wait_time = 0;
     self->run_time = 0;
+    self->hold = 0;
     return !self->fault_latched;
   }
 
@@ -204,6 +205,11 @@ int lcec_home_group_write(lcec_home_group_member_t *list, lcec_home_group_member
     self->config_reported = 0;
     self->config_time = 0;
   }
+
+  // One drive asked to home is enough to hold all of them: a drive that the request has not reached would
+  // go on following its position command while the others wait for it, and twist the axis.  A drive that
+  // is done is left alone, it has its new position and nothing to wait for.
+  self->hold = requested > 0 && !self->done;
 
   if (requested == 0) {
     // the run is over, or there is none
