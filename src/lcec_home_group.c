@@ -24,8 +24,9 @@
 #include <rtapi.h>
 #include <stddef.h>
 
-// A drive of a homing group that is ready has to wait for the others; not for longer than this.
-#define HOME_GROUP_START_TIMEOUT_NS (5000000000LL)
+// A drive of a homing group that is ready has to wait for the others; not for longer than this.  The drives
+// are asked in the same cycle and only have to change into homing mode, which takes some milliseconds.
+#define HOME_GROUP_START_TIMEOUT_NS (1000000000LL)
 // A fault of a homing group is reported for at least this long, so that nobody misses it.
 #define HOME_GROUP_FAULT_HOLD_NS (100000000LL)
 // The settings of the drives of a group are not set in the same instant, so a difference has to last

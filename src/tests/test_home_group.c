@@ -283,7 +283,7 @@ TESTFUNC(test_hg_normal_start) {
   TESTRESULTS;
 }
 
-// 3. A drive that is never ready keeps the other one waiting, for 5 s.
+// 3. A drive that is never ready keeps the other one waiting, for 1 s.
 TESTFUNC(test_hg_one_not_ready) {
   TESTSETUP;
   rig_t r;
@@ -293,8 +293,8 @@ TESTFUNC(test_hg_one_not_ready) {
     rig_init(&r, 2, &fake_ops);
     r.d[0].requested = r.d[1].requested = 1;
     r.d[0].ready = 1;
-    // 1 ms cycles here, so that 5 s are 5000 cycles
-    TESTINT(cycles_quiet(&r, order, P_LONG, 5000), 1);
+    // 1 ms cycles here, so that 1 s is 1000 cycles
+    TESTINT(cycles_quiet(&r, order, P_LONG, 1000), 1);
     TESTINT(aborts(&r), 0);
     cycle(&r, order, P_LONG);
     TESTINT(lcec_home_group_fault(&r.m[0]), 1);
@@ -324,7 +324,7 @@ TESTFUNC(test_hg_one_requested) {
     rig_init(&r, 2, &fake_ops);
     r.d[0].requested = 1;
     r.d[0].ready = r.d[1].ready = 1;
-    TESTINT(cycles_quiet(&r, order, P_LONG, 5000), 1);
+    TESTINT(cycles_quiet(&r, order, P_LONG, 1000), 1);
     TESTINT(r.d[0].start_bit, 0);
     cycle(&r, order, P_LONG);
     TESTINT(faults(&r), 2);
@@ -1076,7 +1076,7 @@ TESTFUNC(test_hg_hold) {
       TESTINT(gos(&r) - r.d[3].go, 0);
 
       // it lasts as long as the request, through the fault that ends the wait
-      cycles(&r, order, P_LONG, 5100);
+      cycles(&r, order, P_LONG, 1100);
       TESTINT(lcec_home_group_fault(&r.m[1]), 1);
       TESTINT(r.m[1].hold, 1);
       r.d[0].requested = 0;

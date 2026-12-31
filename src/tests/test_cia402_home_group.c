@@ -338,7 +338,7 @@ TESTFUNC(test_cia402_group_needs_all_requests) {
   r.inst[2]->home_group = 0;
   cycles(&r, 10);
   *r.inst[0]->home = 1;
-  cycles(&r, 1000);
+  cycles(&r, 900);
   TESTINT(started(&r), 0);
   TESTINT(faults(&r), 0);
   // The one that is not asked is held in homing mode as well, without the start bit: in its normal mode it
@@ -347,8 +347,8 @@ TESTFUNC(test_cia402_group_needs_all_requests) {
   TESTINT(*r.inst[1]->opmode, OPMODE_HOMING);
   TESTINT(*r.inst[1]->controlword, 0xf);
   TESTINT(*r.inst[2]->opmode, OPMODE_CYCLIC_POSITION);
-  // not for longer than 5 s
-  cycles(&r, 4100);
+  // not for longer than 1 s
+  cycles(&r, 200);
   TESTINT(started(&r), 0);
   TESTINT(*r.inst[0]->drv_fault + *r.inst[1]->drv_fault, 2);
   TESTINT(*r.inst[2]->drv_fault, 0);

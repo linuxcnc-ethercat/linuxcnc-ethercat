@@ -29,7 +29,7 @@
 /// - a drive that fails, that stops homing before it is done or that has not started with the others ends
 ///   the run for all of them;
 /// - so does a difference of more than `max_skew` in the way that the drives have moved since the start, a
-///   run that takes longer than `timeout`, and a drive that waits for the others for more than 5 s;
+///   run that takes longer than `timeout`, and a drive that waits for the others for more than 1 s;
 /// - drives that are not set up alike do not home, and report a fault.
 ///
 /// This file knows nothing about a particular drive, about HAL or about EtherCAT.  The driver keeps one
