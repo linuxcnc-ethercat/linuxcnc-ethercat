@@ -120,10 +120,13 @@ lcec.so: lcec_main.o $(lcec-common-objs) liblcecdevices.a
 	chmod -x $@
 
 # The cia402 HAL component is a standalone RTAPI module: no ethercat or
-# device-library linkage, HAL symbols resolve via rtapi at load time.
-cia402.so: cia402.o
+# device-library linkage (lcec_home_group.o knows neither), HAL symbols resolve via rtapi at load time.
+cia402.so: cia402.o lcec_home_group.o
 	$(ECHO) Linking $@
-	$(CC) -shared -Bsymbolic -o $@ cia402.o -lm
+	ld -d -r -o $@.tmp cia402.o lcec_home_group.o
+	objcopy -j .rtapi_export -O binary $@.tmp $@.sym
+	(echo '{ global : '; tr -s '\0' < $@.sym | xargs -r0 printf '%s;\n' | grep .; echo 'local : * ; };') > $@.ver
+	$(CC) -shared -Bsymbolic -Wl,--version-script,$@.ver -o $@ cia402.o lcec_home_group.o -lm
 	chmod -x $@
 
 lcec_conf: $(lcec-conf-objs) $(lcec-common-objs) liblcecdevices.a
