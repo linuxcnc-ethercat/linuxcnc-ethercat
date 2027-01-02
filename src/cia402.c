@@ -578,8 +578,9 @@ static void cia402_home_group_inputs(lcec_home_group_member_t *member) {
   member->timeout = LCEC_PARAM_FLOAT_GET(inst->home_group_timeout);
   member->requested = LCEC_PIN_BIT_GET(inst->home);
   member->switched_off = !LCEC_PIN_BIT_GET(inst->enable);
-  // in joint units; the sign does not matter, the drives of a gantry may count in opposite directions
-  member->travel = fabs((double)inst->home_travel * inst->pos_scale_rcpt);
+  // in joint units, with its sign: the scale of a drive that counts the other way round is negative, so both sides of a
+  // gantry agree here, and two sides that move apart are seen
+  member->travel = (double)inst->home_travel * inst->pos_scale_rcpt;
 
   if (LCEC_PIN_BIT_GET(inst->stat_fault)) {
     member->failed = "reports a fault";
