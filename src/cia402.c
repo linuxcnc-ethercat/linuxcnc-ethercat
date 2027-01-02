@@ -43,15 +43,23 @@
 ///    from the accumulated modular delta in a 64-bit counter, and the
 ///    target is written modulo 2^32 so it wraps together with the drive.
 ///    With a 2^23 encoder 0x6064 wraps after 256 turns.
+///
+/// Added on top of the original: homing groups, for drives that move one
+/// axis together (a gantry).  Instances with the same negative `home-group`
+/// start drive-internal homing in the same cycle, and a drive that can't go
+/// on ends the run for all of them, see lcec_home_group.h.  With the
+/// default `home-group` of 0 nothing changes.
 
 #include <rtapi.h>
 #include <rtapi_app.h>
 #include <rtapi_errno.h>
 #include <rtapi_string.h>
 #include <hal.h>
+#include <math.h>
 #include <string.h>
 
 #include "lcec_hal_compat.h"
+#include "lcec_home_group.h"
 
 MODULE_LICENSE("GPL")
 MODULE_AUTHOR("Dominik Braun; C port by linuxcnc-ethercat")
@@ -90,6 +98,8 @@ typedef struct {
   hal_bit_t *home;                // pin io
   hal_bit_t *stat_homed;          // pin out
   hal_bit_t *stat_homing;         // pin out
+  hal_bit_t *home_group_fault;    // pin out
+  hal_float_t *home_group_skew;   // pin out
   // auxilary status IOs
   hal_bit_t *stat_switchon_ready;
   hal_bit_t *stat_switched_on;
@@ -113,6 +123,9 @@ typedef struct {
   lcec_param_float_t velo_scale;
   lcec_param_bit_t auto_fault_reset;
   lcec_param_bit_t csp_mode;
+  lcec_param_s32_t home_group;
+  lcec_param_float_t home_group_max_skew;
+  lcec_param_float_t home_group_timeout;
   // internals
   double pos_scale_old;
   double velo_scale_old;
@@ -128,7 +141,21 @@ typedef struct {
   int64_t pos_acc;  // unwrapped 0x6064
   int32_t pos_last; // 0x6064 of the previous cycle
   bool pos_seeded;
+  // homing group, see lcec_home_group.h
+  lcec_home_group_member_t home_group_member;
+  char name[HAL_NAME_LEN + 1];
+  bool home_ready;      // could set the start bit when it was written last
+  bool home_aborted;    // the group gave the run up; stays until `home` goes off
+  int64_t home_travel;  // counts moved since the start of the run of the group
+  int32_t home_step;      // movement of the last cycle, not yet in home_travel
+  int32_t home_step_old;  // movement of the cycle before
 } cia402_inst_t;
+
+// All instances.  Homing groups are looked up in here.
+static lcec_home_group_member_t *cia402_instances = NULL;
+static const lcec_home_group_ops_t cia402_home_group_ops;
+// Instances can only be told apart by their `home-group`: the component does not know its threads.
+static const char cia402_home_group_scope = 0;
 
 static int comp_id;
 static int default_count = 1, count = 0;
@@ -170,6 +197,8 @@ static int param_new(hal_type_t type, void *data_addr, double def, const char *n
       return hal_param_new_bool(comp_id, HAL_RW, (hal_bool_t *)data_addr, def != 0, "%s", name);
     case HAL_FLOAT:
       return hal_param_new_real(comp_id, HAL_RW, (hal_real_t *)data_addr, def, "%s", name);
+    case HAL_S32:
+      return hal_param_new_si32(comp_id, HAL_RW, (hal_sint_t *)data_addr, (int)def, "%s", name);
     default:
       return -EINVAL;
   }
@@ -185,6 +214,9 @@ static int param_new(hal_type_t type, void *data_addr, double def, const char *n
       break;
     case HAL_FLOAT:
       *((hal_float_t *)data_addr) = def;
+      break;
+    case HAL_S32:
+      *((hal_s32_t *)data_addr) = (hal_s32_t)def;
       break;
     default:
       break;
@@ -239,6 +271,10 @@ static int export(char *prefix, cia402_inst_t **inst_out) {
   if ((r = pin_new(HAL_BIT, HAL_OUT, (void **)&inst->stat_homed, buf)) != 0) return r;
   rtapi_snprintf(buf, sizeof(buf), "%s.stat-homing", prefix);
   if ((r = pin_new(HAL_BIT, HAL_OUT, (void **)&inst->stat_homing, buf)) != 0) return r;
+  rtapi_snprintf(buf, sizeof(buf), "%s.home-group-fault", prefix);
+  if ((r = pin_new(HAL_BIT, HAL_OUT, (void **)&inst->home_group_fault, buf)) != 0) return r;
+  rtapi_snprintf(buf, sizeof(buf), "%s.home-group-skew", prefix);
+  if ((r = pin_new(HAL_FLOAT, HAL_OUT, (void **)&inst->home_group_skew, buf)) != 0) return r;
   rtapi_snprintf(buf, sizeof(buf), "%s.stat-switchon-ready", prefix);
   if ((r = pin_new(HAL_BIT, HAL_OUT, (void **)&inst->stat_switchon_ready, buf)) != 0) return r;
   rtapi_snprintf(buf, sizeof(buf), "%s.stat-switched-on", prefix);
@@ -282,6 +318,21 @@ static int export(char *prefix, cia402_inst_t **inst_out) {
   if ((r = param_new(HAL_BIT, &inst->auto_fault_reset, 1, buf)) != 0) return r;
   rtapi_snprintf(buf, sizeof(buf), "%s.csp-mode", prefix);
   if ((r = param_new(HAL_BIT, &inst->csp_mode, 1, buf)) != 0) return r;
+  rtapi_snprintf(buf, sizeof(buf), "%s.home-group", prefix);
+  if ((r = param_new(HAL_S32, &inst->home_group, 0, buf)) != 0) return r;
+  rtapi_snprintf(buf, sizeof(buf), "%s.home-group-max-skew", prefix);
+  if ((r = param_new(HAL_FLOAT, &inst->home_group_max_skew, 0.0, buf)) != 0) return r;
+  rtapi_snprintf(buf, sizeof(buf), "%s.home-group-timeout", prefix);
+  if ((r = param_new(HAL_FLOAT, &inst->home_group_timeout, 0.0, buf)) != 0) return r;
+
+  rtapi_snprintf(inst->name, sizeof(inst->name), "%s", prefix);
+  inst->home_group_member.ops = &cia402_home_group_ops;
+  inst->home_group_member.drive = inst;
+  inst->home_group_member.scope = &cia402_home_group_scope;
+  inst->home_group_member.scope_label = "the cia402 component";
+  inst->home_group_member.name = inst->name;
+  inst->home_group_member.full_name = inst->name;
+  lcec_home_group_add(&cia402_instances, &inst->home_group_member);
 
   // Force a scale update on the first read_all() call.
   inst->pos_scale_old = 2.0;
@@ -373,11 +424,22 @@ static double check_scale(double scale, double *scale_old, double *scale_rcpt) {
   return scale;
 }
 
+/// @brief The middle one of three values.
+static int32_t median3(int32_t a, int32_t b, int32_t c) {
+  if (a > b) {
+    int32_t t = a;
+    a = b;
+    b = t;
+  }
+  if (b > c) b = c;
+  return a > b ? a : b;
+}
+
 static void read_all(cia402_inst_t *inst, long period) {
   hal_u32_t statusword = LCEC_PIN_U32_GET(inst->statusword);
   hal_s32_t opmode_display = LCEC_PIN_S32_GET(inst->opmode_display);
   bool opmode_cyclic_position, opmode_cyclic_velocity, opmode_homing;
-  bool stat_fault, stat_homed, following_error, homing_error;
+  bool stat_fault, stat_homed, following_error, homing_error, group_fault;
   hal_s32_t drv_pos = LCEC_PIN_S32_GET(inst->drv_actual_position);
 
   // check for change in scale values
@@ -392,6 +454,18 @@ static void read_all(cia402_inst_t *inst, long period) {
     inst->pos_seeded = 1;
   } else {
     inst->pos_acc += (int32_t)((uint32_t)drv_pos - (uint32_t)inst->pos_last);
+  }
+  // Movement since the start of a homing group run.  The position itself is of no use for that: the drive
+  // redefines it, some when homing is complete, others (Delta ASDA-B3) on the way, when they have found the
+  // reference and still have to move back to it.  That shows as one step that no movement can make.  So each
+  // step only counts a cycle later, as the median of itself and its two neighbours, which leaves a single
+  // step that stands out behind; and only cycles in which the drive reports homing in progress count at all.
+  if (inst->home_group_member.tracking) {
+    bool in_progress = (opmode_display == OPMODE_HOMING) && !((statusword >> 10) & 1) && !((statusword >> 12) & 1);
+    int32_t step = in_progress ? (int32_t)((uint32_t)drv_pos - (uint32_t)inst->pos_last) : 0;
+    inst->home_travel += median3(inst->home_step_old, inst->home_step, step);
+    inst->home_step_old = inst->home_step;
+    inst->home_step = step;
   }
   inst->pos_last = drv_pos;
   LCEC_PIN_FLOAT_SET(inst->pos_fb, ((double)inst->pos_acc) * inst->pos_scale_rcpt);
@@ -453,17 +527,100 @@ static void read_all(cia402_inst_t *inst, long period) {
   } else {
     LCEC_PIN_BIT_SET(inst->drv_fault, stat_fault && LCEC_PIN_BIT_GET(inst->enable));
   }
+
+  // A homing group that gave its run up, or whose drives are not set up alike, reports a fault through
+  // every drive of the group until the drive is switched off (`enable`).
+  group_fault = lcec_home_group_fault(&inst->home_group_member);
+  if (group_fault) LCEC_PIN_BIT_SET(inst->drv_fault, 1);
+  LCEC_PIN_BIT_SET(inst->home_group_fault, group_fault);
+  lcec_home_group_read(&inst->home_group_member, inst->home_ready);
 }
 
+/// @brief Whether the drive can set its homing start bit in this cycle, from what the last read has shown.
+static int cia402_home_ready_now(const void *drive) {
+  const cia402_inst_t *inst = (const cia402_inst_t *)drive;
+
+  return LCEC_PIN_BIT_GET(inst->home) && !inst->home_aborted && !LCEC_PIN_BIT_GET(inst->stat_fault) &&
+         LCEC_PIN_BIT_GET(inst->opmode_homing) && LCEC_PIN_BIT_GET(inst->stat_op_enabled);
+}
+
+/// @brief Compare the setup of two instances of a homing group.
+///
+/// The component only sees its own settings.  The homing method, speeds and acceleration are set in the
+/// drive (SDOs), and it is up to the configuration to make them fit; the sign of the scale may differ for a
+/// motor that is mounted the other way round.
+///
+/// @return NULL if they are alike, else the name of the setting that differs, with its values in `a` and `b`.
+static const char *cia402_home_group_compare(const void *drive_x, const void *drive_y, double *a, double *b) {
+  const cia402_inst_t *x = (const cia402_inst_t *)drive_x;
+  const cia402_inst_t *y = (const cia402_inst_t *)drive_y;
+
+#define CIA402_GROUP_CMP(name, va, vb) \
+  do {                                 \
+    *a = (double)(va);                 \
+    *b = (double)(vb);                 \
+    if (*a != *b) return name;         \
+  } while (0)
+
+  CIA402_GROUP_CMP("pos-scale (apart from its sign)", fabs(LCEC_PARAM_FLOAT_GET(x->pos_scale)), fabs(LCEC_PARAM_FLOAT_GET(y->pos_scale)));
+  CIA402_GROUP_CMP("home-group-max-skew", LCEC_PARAM_FLOAT_GET(x->home_group_max_skew), LCEC_PARAM_FLOAT_GET(y->home_group_max_skew));
+  CIA402_GROUP_CMP("home-group-timeout", LCEC_PARAM_FLOAT_GET(x->home_group_timeout), LCEC_PARAM_FLOAT_GET(y->home_group_timeout));
+#undef CIA402_GROUP_CMP
+  return NULL;
+}
+
+/// @brief The state of an instance as its homing group needs it, from the pins and the last read.
+static void cia402_home_group_inputs(lcec_home_group_member_t *member) {
+  const cia402_inst_t *inst = (const cia402_inst_t *)member->drive;
+
+  member->group = LCEC_PARAM_S32_GET(inst->home_group);
+  member->max_skew = LCEC_PARAM_FLOAT_GET(inst->home_group_max_skew);
+  member->timeout = LCEC_PARAM_FLOAT_GET(inst->home_group_timeout);
+  member->requested = LCEC_PIN_BIT_GET(inst->home);
+  member->switched_off = !LCEC_PIN_BIT_GET(inst->enable);
+  // in joint units, with its sign: the scale of a drive that counts the other way round is negative, so both sides of a
+  // gantry agree here, and two sides that move apart are seen
+  member->travel = (double)inst->home_travel * inst->pos_scale_rcpt;
+
+  if (LCEC_PIN_BIT_GET(inst->stat_fault)) {
+    member->failed = "reports a fault";
+  } else if (LCEC_PIN_BIT_GET(inst->stat_homing_error)) {
+    member->failed = "reports a homing error";
+  } else {
+    member->failed = NULL;
+  }
+}
+
+/// @brief The homing group of the instance has given up its run.
+static void cia402_home_group_aborted(void *drive) {
+  cia402_inst_t *inst = (cia402_inst_t *)drive;
+
+  // the run is over, and `home` has to go off before the next one
+  if (LCEC_PIN_BIT_GET(inst->home)) inst->home_aborted = true;
+}
+
+static const lcec_home_group_ops_t cia402_home_group_ops = {
+    .ready_now = cia402_home_ready_now,
+    .compare = cia402_home_group_compare,
+    .aborted = cia402_home_group_aborted,
+    .msg_prefix = "cia402: ",
+    .kind = "instance",
+    .group_name = "home-group",
+    .skew_name = "home-group-max-skew",
+    .home_name = "home",
+    .scope_hint = "the same thread, with every read-all before the first write-all",
+    .inputs = cia402_home_group_inputs,
+};
+
 static void write_all(cia402_inst_t *inst, long period) {
-  (void)period;
   bool enable = LCEC_PIN_BIT_GET(inst->enable);
   bool home = LCEC_PIN_BIT_GET(inst->home);
-  bool enable_edge;
+  bool enable_edge, group_go, group_hold;
   hal_u32_t controlword = 0; // idle: disable voltage, see file header
 
   if (!home) {
     inst->home_seen_unhomed = false;
+    inst->home_aborted = false;
   }
 
   // init opmode
@@ -517,11 +674,20 @@ static void write_all(cia402_inst_t *inst, long period) {
       LCEC_PIN_BIT_GET(inst->opmode_homing)) {
     home = 0;
     LCEC_PIN_BIT_SET(inst->home, 0);
+    lcec_home_group_done(&inst->home_group_member); // only looked at in a homing group
   }
   inst->stat_homed_old = LCEC_PIN_BIT_GET(inst->stat_homed);
 
+  // In a homing group the drives start together, and a drive that can't go on ends the run for all.
+  // Without a group this is always true.
+  group_go = lcec_home_group_write(cia402_instances, &inst->home_group_member, period);
+  LCEC_PIN_FLOAT_SET(inst->home_group_skew, inst->home_group_member.skew);
+  // Another drive of the group is asked to home: this one has to stand still as well, also if the request
+  // has not reached it.  It would follow pos-cmd otherwise, while the others wait for it.
+  group_hold = inst->home_group_member.hold;
+
   // OP Mode
-  if (LCEC_PIN_BIT_GET(inst->stat_voltage_enabled) && !home) {
+  if (LCEC_PIN_BIT_GET(inst->stat_voltage_enabled) && !home && !group_hold) {
     if (inst->pos_mode) {
       LCEC_PIN_S32_SET(inst->opmode, OPMODE_CYCLIC_POSITION);
     } else {
@@ -532,12 +698,29 @@ static void write_all(cia402_inst_t *inst, long period) {
   // acknowledges mode 6 with operation enabled; some drives ignore a bit-4
   // edge delivered in the same PDO cycle as the mode change and never start.
   inst->home_start_sent = false;
+  inst->home_ready = false;
   if (home) {
     LCEC_PIN_S32_SET(inst->opmode, OPMODE_HOMING);
-    if (LCEC_PIN_BIT_GET(inst->opmode_homing) &&
+    if (inst->home_aborted) {
+      // The group gave the run up.  Stay in homing mode without the start bit and with halt set, so that
+      // the drive stops where it is: `pos-cmd` is of no use until LinuxCNC has taken `home` back.
+      // Without `enable` the idle controlword stays as it is.
+      if (enable) LCEC_PIN_U32_SET(inst->controlword, controlword | (1 << 8));
+    } else if (LCEC_PIN_BIT_GET(inst->opmode_homing) &&
         LCEC_PIN_BIT_GET(inst->stat_op_enabled)) {
-      LCEC_PIN_U32_SET(inst->controlword, controlword | (1 << 4));
-      inst->home_start_sent = true;
+      inst->home_ready = true;
+      if (group_go) {
+        LCEC_PIN_U32_SET(inst->controlword, controlword | (1 << 4));
+        inst->home_start_sent = true;
+        if (lcec_home_group_started(&inst->home_group_member)) {
+          inst->home_travel = 0;
+          inst->home_step = 0;
+          inst->home_step_old = 0;
+        }
+      }
     }
+  } else if (group_hold) {
+    // homing mode without the start bit: the drive holds its position
+    LCEC_PIN_S32_SET(inst->opmode, OPMODE_HOMING);
   }
 }

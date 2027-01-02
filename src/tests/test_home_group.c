@@ -283,7 +283,7 @@ TESTFUNC(test_hg_normal_start) {
   TESTRESULTS;
 }
 
-// 3. A drive that is never ready keeps the other one waiting, for 5 s.
+// 3. A drive that is never ready keeps the other one waiting, for 1 s.
 TESTFUNC(test_hg_one_not_ready) {
   TESTSETUP;
   rig_t r;
@@ -293,8 +293,8 @@ TESTFUNC(test_hg_one_not_ready) {
     rig_init(&r, 2, &fake_ops);
     r.d[0].requested = r.d[1].requested = 1;
     r.d[0].ready = 1;
-    // 1 ms cycles here, so that 5 s are 5000 cycles
-    TESTINT(cycles_quiet(&r, order, P_LONG, 5000), 1);
+    // 1 ms cycles here, so that 1 s is 1000 cycles
+    TESTINT(cycles_quiet(&r, order, P_LONG, 1000), 1);
     TESTINT(aborts(&r), 0);
     cycle(&r, order, P_LONG);
     TESTINT(lcec_home_group_fault(&r.m[0]), 1);
@@ -324,7 +324,7 @@ TESTFUNC(test_hg_one_requested) {
     rig_init(&r, 2, &fake_ops);
     r.d[0].requested = 1;
     r.d[0].ready = r.d[1].ready = 1;
-    TESTINT(cycles_quiet(&r, order, P_LONG, 5000), 1);
+    TESTINT(cycles_quiet(&r, order, P_LONG, 1000), 1);
     TESTINT(r.d[0].start_bit, 0);
     cycle(&r, order, P_LONG);
     TESTINT(faults(&r), 2);
@@ -1043,6 +1043,65 @@ TESTFUNC(test_hg_inputs_callback) {
     TESTINT(faults(&r), 2);
     TESTINT(aborts(&r), 2);
     TESTINT(gos(&r), 0);
+  }
+
+  TESTRESULTS;
+}
+
+// One drive asked to home holds all drives of its group, also one that the request does not reach: it would
+// follow its position command otherwise, while the others wait for it.
+TESTFUNC(test_hg_hold) {
+  TESTSETUP;
+  rig_t r;
+  int order, lazy;
+
+  for (order = 0; order < 2; order++) {
+    for (lazy = 0; lazy < 2; lazy++) {
+      // A and B in group -1, C in group -2, D in no group
+      rig_init(&r, 4, lazy ? &fake_ops_inputs : &fake_ops);
+      r.lazy = lazy;
+      r.d[2].group = -2;
+      r.d[3].group = 0;
+      cycle(&r, order, P);
+      TESTINT(r.m[0].hold + r.m[1].hold + r.m[2].hold + r.m[3].hold, 0);
+
+      // only A is asked: B is held in the same cycle, whichever of them is written first
+      r.d[0].requested = 1;
+      r.d[0].ready = 1;
+      cycle(&r, order, P);
+      TESTINT(r.m[0].hold, 1);
+      TESTINT(r.m[1].hold, 1);
+      TESTINT(r.m[2].hold, 0);
+      TESTINT(r.m[3].hold, 0);
+      TESTINT(gos(&r) - r.d[3].go, 0);
+
+      // it lasts as long as the request, through the fault that ends the wait
+      cycles(&r, order, P_LONG, 1100);
+      TESTINT(lcec_home_group_fault(&r.m[1]), 1);
+      TESTINT(r.m[1].hold, 1);
+      r.d[0].requested = 0;
+      cycle(&r, order, P);
+      TESTINT(r.m[0].hold + r.m[1].hold, 0);
+
+      // a request to the drive without a group holds nobody
+      r.d[3].requested = 1;
+      cycle(&r, order, P);
+      TESTINT(r.m[0].hold + r.m[1].hold + r.m[2].hold + r.m[3].hold, 0);
+    }
+
+    // a drive that is done is let go, the one that is still homing is not
+    rig_init(&r, 2, &fake_ops);
+    TESTINT(start_run(&r, order), 1);
+    TESTINT(r.m[0].hold + r.m[1].hold, 2);
+    lcec_home_group_done(&r.m[0]);
+    r.d[0].requested = 0;
+    cycle(&r, order, P);
+    TESTINT(r.m[0].hold, 0);
+    TESTINT(r.m[1].hold, 1);
+    lcec_home_group_done(&r.m[1]);
+    r.d[1].requested = 0;
+    cycle(&r, order, P);
+    TESTINT(r.m[0].hold + r.m[1].hold, 0);
   }
 
   TESTRESULTS;

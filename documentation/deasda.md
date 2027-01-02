@@ -387,13 +387,14 @@ In a group
   gantry. With 0 the drives are not checked against each other, and the driver says so at the start
   of homing;
 - the run ends if it takes longer than `srv-home-group-timeout`, or if a drive has been waiting
-  for another one for more than 5 s (for example because `srv-home` was only set for one of them);
+  for another one for more than 1 s (for example because `srv-home` was only set for one of them);
 - a group with a single drive does not home, as that is most likely a wrong value.
 
-The group only knows about a drive that is asked to home. A drive of the group whose `srv-home` is
-not connected stays in its normal mode and follows the position command of LinuxCNC, which moves at
-`HOME_LATCH_VEL` while LinuxCNC waits. The other drives do not start, and the run ends after the
-5 s, but until then that one side moves: one more reason to keep `HOME_LATCH_VEL` small.
+One drive that is asked to home is enough to hold all drives of its group. A drive of the group whose
+`srv-home` is not connected would otherwise stay in its normal mode and follow the position command
+of LinuxCNC, which moves at `HOME_LATCH_VEL` while LinuxCNC waits, and one side of the gantry would
+move while the other one waits for it. So such a drive is put into homing mode as well, without the
+start bit: it holds its position. The other drives do not start, and the run ends after that second.
 
 A run that ends this way is reported by every drive of the group: `srv-home-group-fault` and
 `srv-fault` are set until the drive is switched off (`srv-switch-on`). With `srv-fault` connected to

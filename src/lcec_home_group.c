@@ -24,8 +24,9 @@
 #include <rtapi.h>
 #include <stddef.h>
 
-// A drive of a homing group that is ready has to wait for the others; not for longer than this.
-#define HOME_GROUP_START_TIMEOUT_NS (5000000000LL)
+// A drive of a homing group that is ready has to wait for the others; not for longer than this.  The drives
+// are asked in the same cycle and only have to change into homing mode, which takes some milliseconds.
+#define HOME_GROUP_START_TIMEOUT_NS (1000000000LL)
 // A fault of a homing group is reported for at least this long, so that nobody misses it.
 #define HOME_GROUP_FAULT_HOLD_NS (100000000LL)
 // The settings of the drives of a group are not set in the same instant, so a difference has to last
@@ -111,6 +112,7 @@ int lcec_home_group_write(lcec_home_group_member_t *list, lcec_home_group_member
     self->config_time = 0;
     self->wait_time = 0;
     self->run_time = 0;
+    self->hold = 0;
     return !self->fault_latched;
   }
 
@@ -204,6 +206,11 @@ int lcec_home_group_write(lcec_home_group_member_t *list, lcec_home_group_member
     self->config_reported = 0;
     self->config_time = 0;
   }
+
+  // One drive asked to home is enough to hold all of them: a drive that the request has not reached would
+  // go on following its position command while the others wait for it, and twist the axis.  A drive that
+  // is done is left alone, it has its new position and nothing to wait for.
+  self->hold = requested > 0 && !self->done;
 
   if (requested == 0) {
     // the run is over, or there is none
